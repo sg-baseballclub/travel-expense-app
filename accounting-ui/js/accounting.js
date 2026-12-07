@@ -2771,18 +2771,13 @@ function getManagedFiscalYearSelects_() {
 }
 
 function restoreCurrentFiscalYear() {
-  try {
-    const saved = Number(localStorage.getItem(storageKeys.currentFiscalYear) || '');
-    state.currentFiscalYear = Number.isFinite(saved) && saved > 0 ? saved : getCurrentFiscalYear_();
-  } catch (error) {
-    console.warn(error);
-    state.currentFiscalYear = getCurrentFiscalYear_();
-  }
+  // Start each page load on the actual current fiscal year, not a stored historical year.
+  state.currentFiscalYear = getCurrentFiscalYear_();
 }
 
 function saveCurrentFiscalYear(year) {
   const numericYear = Number(year);
-  state.currentFiscalYear = numericYear || getCurrentFiscalYear_();
+  state.currentFiscalYear = Number.isInteger(numericYear) && numericYear >= 2005 ? numericYear : getCurrentFiscalYear_();
   try {
     localStorage.setItem(storageKeys.currentFiscalYear, String(state.currentFiscalYear));
   } catch (error) {
@@ -2919,6 +2914,14 @@ function renderYearSwitchList_() {
 function openSwitchYearModal() {
   renderYearSwitchList_();
   openModal('switchYearModal');
+  window.requestAnimationFrame(function() {
+    const list = els.switchYearList;
+    if (!list) return;
+    const target = list.querySelector('[data-switch-year="' + getCurrentFiscalYear_() + '"]');
+    if (!target) return;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: 'center', inline: 'nearest' });
+  });
 }
 
 async function selectUserAndEnter(user) {
@@ -5062,7 +5065,7 @@ init = async function() {
 function getSelectableFiscalYears_() {
   const selected = Number(state.currentFiscalYear || getCurrentFiscalYear_());
   const actual = Number(getCurrentFiscalYear_());
-  const first = Math.min(1900, selected);
+  const first = 2005; // 平成17年度以降
   const last = Math.max(actual + 5, selected);
   const years = [];
   for (let year = first; year <= last; year += 1) years.push(year);
