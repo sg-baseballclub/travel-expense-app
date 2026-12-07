@@ -1,7 +1,7 @@
 const APP_CONFIG = {
   // 既存旅費申請システムで使用しているGASの実行URLを設定してください
   // 例: https://script.google.com/macros/s/AKfycbxfrzG06V2E8D3KyPUvGgVpb0HT98WMCrTDsvEkteAD0FfNNwGB0ldQBQSKaHwo9i3-/exec
-  apiBaseUrl: 'https://script.google.com/macros/s/AKfycbxfrzG06V2E8D3KyPUvGgVpb0HT98WMCrTDsvEkteAD0FfNNwGB0ldQBQSKaHwo9i3-/exec'
+  apiBaseUrl: 'https://script.google.com/macros/s/AKfycbyDlpvEV1ndwKsxx-DOJ8saipFnH9fQzaXF-YyegjtAbWCHYqcwvCd5Mqrr2pO5Izra/exec'
 };
 
 const storageKeys = {
@@ -2164,6 +2164,7 @@ async function loadBudgetPage(options) {
     clearUnsavedContext('budget');
   }
   clearBudgetPdfResult();
+  if (els.budgetTypeFilter) els.budgetTypeFilter.value = '';
   showLoading('予算書を読み込んでいます...');
   try {
     const fiscalYear = Number(requireValue(els.budgetFiscalYear.value, '年度を選択してください'));
@@ -3344,6 +3345,7 @@ async function loadBudgetPage(options) {
     clearUnsavedContext('budget');
   }
   clearBudgetPdfResult();
+  if (els.budgetTypeFilter) els.budgetTypeFilter.value = '';
   showLoading('予算書を読み込んでいます...');
   try {
     const fiscalYear = Number(requireValue((els.budgetFiscalYear && els.budgetFiscalYear.value) || state.currentFiscalYear, '年度を選択してください'));
@@ -3426,7 +3428,7 @@ async function loadBudgetPage(options) {
         fiscalYear: fiscalYear,
         type: row['収支区分'] || current.type || '',
         subjectCode: row['科目コード'] || current.subjectCode || '',
-        subjectName: row['科目名'] || current.subjectName || '',
+        subjectName: current.subjectName || row['科目名'] || '',
         initialBudget: Number(row['当初予算額'] || row['予算合計額'] || 0),
         revisedBudget: 0,
         actualAmount: Number(currentActualMap[key] || row['実績額'] || 0),
@@ -3474,7 +3476,7 @@ async function loadBudgetPage(options) {
     });
 
     state.budgetRows = Object.values(rowMap).filter(function(row) {
-      return row.subjectCode || row.subjectName;
+      return row.enabled !== false && (row.subjectCode || row.subjectName);
     }).sort(function(a, b) {
       const typeOrder = { '収入': 0, '支出': 1 };
       const aType = Object.prototype.hasOwnProperty.call(typeOrder, a.type) ? typeOrder[a.type] : 9;
