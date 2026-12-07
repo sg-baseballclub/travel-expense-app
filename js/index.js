@@ -37,7 +37,7 @@ async function loadInitialData() {
     const [members, trips] = await Promise.all([apiGet('listMembers'), apiGet('listTrips')]);
     fillSimpleSelect('driverName', members);
     tripMasterList = [...trips].sort((a, b) => String(a.tripName).localeCompare(String(b.tripName), 'ja'));
-    fillSimpleSelect('tripName', tripMasterList, 'tripName', 'tripName');
+    refreshTripOptions();
   } catch (error) {
     setMessage('初期データの取得に失敗しました。', 'error');
     console.error(error);
@@ -91,6 +91,7 @@ async function loadRecord(controlNo) {
     currentRecordSnapshot = record;
     document.getElementById('travelDate').value = normalizeDateValue(record.travelDate);
     document.getElementById('fiscalYear').value = record.fiscalYear || '';
+    refreshTripOptions(true);
     document.getElementById('controlNo').value = record.controlNo || '';
     document.getElementById('tripName').value = record.tripName || '';
     document.getElementById('driverName').value = record.driverName || '';
@@ -132,6 +133,21 @@ async function loadRecord(controlNo) {
 
 function updateFiscalYear() {
   document.getElementById('fiscalYear').value = calcFiscalYear(document.getElementById('travelDate').value);
+  refreshTripOptions();
+}
+
+// 申請日の年度に一致する旅行のみを選択肢に表示する
+function refreshTripOptions(keepValue = false) {
+  const select = document.getElementById('tripName');
+  const current = keepValue ? select.value : '';
+  const fy = document.getElementById('fiscalYear').value;
+  const eligible = tripMasterList.filter(t => String(t.fiscalYear ?? '') === String(fy));
+  const fallback = eligible.length ? eligible : tripMasterList;
+  fillSimpleSelect('tripName', fallback, 'tripName', 'tripName');
+  if (current && (fallback.some(t => t.tripName === current) || keepValue)) select.value = current;
+  if (!keepValue && current && !fallback.some(t => t.tripName === current)) {
+    fillTripFields(null);  // 年度変更で選択中の旅行が除外されたら経路をクリア
+  }
 }
 
 function findSelectedTrip() {
