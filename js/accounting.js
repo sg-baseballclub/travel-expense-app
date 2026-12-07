@@ -1,7 +1,7 @@
 const APP_CONFIG = {
   // 既存旅費申請システムで使用しているGASの実行URLを設定してください
   // 例: https://script.google.com/macros/s/AKfycbxfrzG06V2E8D3KyPUvGgVpb0HT98WMCrTDsvEkteAD0FfNNwGB0ldQBQSKaHwo9i3-/exec
-  apiBaseUrl: 'https://script.google.com/macros/s/AKfycbxfrzG06V2E8D3KyPUvGgVpb0HT98WMCrTDsvEkteAD0FfNNwGB0ldQBQSKaHwo9i3-/exec'
+  apiBaseUrl: 'https://script.google.com/macros/s/AKfycbyDlpvEV1ndwKsxx-DOJ8saipFnH9fQzaXF-YyegjtAbWCHYqcwvCd5Mqrr2pO5Izra/exec'
 };
 
 const storageKeys = {
