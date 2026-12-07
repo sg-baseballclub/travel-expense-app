@@ -1453,22 +1453,35 @@ async function loadHomeSummary() {
 
 async function loadExpenseList() {
   if (!state.currentUser) return showUserSelectScreen();
+  const select = els.expenseFiscalYear;
+  const fiscalYear = Number(state.currentFiscalYear || (select && select.value) || getCurrentFiscalYear_());
+  if (!Number.isInteger(fiscalYear) || fiscalYear < 1) {
+    showToast('年度を選択してください', 'error');
+    return;
+  }
+  applyFiscalYearUi_();
+  const requestId = (state.expenseListRequestId || 0) + 1;
+  state.expenseListRequestId = requestId;
+  state.expenseRows = [];
+  renderExpenseTable();
+  clearExpenseDetail();
   showLoading('支出伝票一覧を読み込んでいます...');
   try {
     const result = await apiGet('accounting/listExpenseVouchers', {
-      fiscalYear: els.expenseFiscalYear.value,
-      keyword: els.expenseKeyword.value
+      fiscalYear: String(fiscalYear), keyword: els.expenseKeyword.value
     });
+    if (state.expenseListRequestId !== requestId || Number(state.currentFiscalYear) !== fiscalYear) return;
     state.expenseRows = result.vouchers || [];
+    if (select) select.dataset.loadedValue = String(fiscalYear);
     renderExpenseTable();
     clearExpenseDetail();
   } catch (error) {
+    if (state.expenseListRequestId !== requestId || Number(state.currentFiscalYear) !== fiscalYear) return;
     state.expenseRows = [];
     renderExpenseTable();
-    clearExpenseDetail();
     showToast(error.message, 'error');
   } finally {
-    hideLoading();
+    if (state.expenseListRequestId === requestId) hideLoading();
   }
 }
 
@@ -1694,22 +1707,35 @@ async function deleteSelectedExpense() {
 
 async function loadIncomeList() {
   if (!state.currentUser) return showUserSelectScreen();
+  const select = els.incomeFiscalYear;
+  const fiscalYear = Number(state.currentFiscalYear || (select && select.value) || getCurrentFiscalYear_());
+  if (!Number.isInteger(fiscalYear) || fiscalYear < 1) {
+    showToast('年度を選択してください', 'error');
+    return;
+  }
+  applyFiscalYearUi_();
+  const requestId = (state.incomeListRequestId || 0) + 1;
+  state.incomeListRequestId = requestId;
+  state.incomeRows = [];
+  renderIncomeTable();
+  clearIncomeDetail();
   showLoading('収入伝票一覧を読み込んでいます...');
   try {
     const result = await apiGet('accounting/listIncomeVouchers', {
-      fiscalYear: els.incomeFiscalYear.value,
-      keyword: els.incomeKeyword.value
+      fiscalYear: String(fiscalYear), keyword: els.incomeKeyword.value
     });
+    if (state.incomeListRequestId !== requestId || Number(state.currentFiscalYear) !== fiscalYear) return;
     state.incomeRows = result.vouchers || [];
+    if (select) select.dataset.loadedValue = String(fiscalYear);
     renderIncomeTable();
     clearIncomeDetail();
   } catch (error) {
+    if (state.incomeListRequestId !== requestId || Number(state.currentFiscalYear) !== fiscalYear) return;
     state.incomeRows = [];
     renderIncomeTable();
-    clearIncomeDetail();
     showToast(error.message, 'error');
   } finally {
-    hideLoading();
+    if (state.incomeListRequestId === requestId) hideLoading();
   }
 }
 
@@ -2766,15 +2792,13 @@ function saveCurrentFiscalYear(year) {
 }
 
 function populateFiscalYearOptions() {
-  const currentYear = state.currentFiscalYear || getCurrentFiscalYear_();
-  const years = [];
-  for (let i = currentYear - 3; i <= currentYear + 2; i += 1) years.push(i);
+  const selectedYear = Number(state.currentFiscalYear || getCurrentFiscalYear_());
+  const years = getSelectableFiscalYears_();
   getManagedFiscalYearSelects_().forEach(function(select) {
-    const currentValue = Number(select.value || currentYear);
     select.innerHTML = years.map(function(year) {
-      const selected = year === currentValue || year === currentYear ? ' selected' : '';
-      return `<option value="${year}"${selected}>${formatFiscalYearDisplay_(year)}</option>`;
+      return `<option value="${year}">${formatFiscalYearDisplay_(year)}</option>`;
     }).join('');
+    select.value = String(selectedYear);
   });
   applyFiscalYearUi_();
 }
@@ -2786,6 +2810,12 @@ function applyFiscalYearUi_() {
   document.body.classList.remove('fiscal-theme-current', 'fiscal-theme-past', 'fiscal-theme-future');
   document.body.classList.add(`fiscal-theme-${status}`);
   getManagedFiscalYearSelects_().forEach(function(select) {
+    if (!Array.from(select.options).some(function(option) { return option.value === String(fiscalYear); })) {
+      const option = document.createElement('option');
+      option.value = String(fiscalYear);
+      option.textContent = formatFiscalYearDisplay_(fiscalYear);
+      select.appendChild(option);
+    }
     select.value = String(fiscalYear);
     select.classList.remove('fiscal-status-select-current', 'fiscal-status-select-past', 'fiscal-status-select-future');
     select.classList.add(`fiscal-status-select-${status}`);
@@ -2841,8 +2871,8 @@ function bindFiscalYearChange_(select) {
 async function refreshPageForFiscalYearChange_() {
   if (!state.currentUser) return;
   try {
-    await loadSubjects();
     const page = getCurrentPageName();
+    if (page !== 'expenses' && page !== 'incomes') await loadSubjects();
     if (page === 'home') return await loadHomeSummary();
     if (page === 'expenses') return await loadExpenseList();
     if (page === 'incomes') return await loadIncomeList();
@@ -2859,8 +2889,7 @@ async function refreshPageForFiscalYearChange_() {
 function renderYearSwitchList_() {
   if (!els.switchYearList) return;
   const baseYear = Number(state.currentFiscalYear || getCurrentFiscalYear_());
-  const years = [];
-  for (let i = baseYear - 3; i <= baseYear + 2; i += 1) years.push(i);
+  const years = getSelectableFiscalYears_();
   els.switchYearList.innerHTML = years.map(function(year) {
     const status = getFiscalYearStatus_(year);
     return `
@@ -4377,7 +4406,7 @@ function ensureFiscalYearOptionsReady_() {
   }
   const selects = typeof getManagedFiscalYearSelects_ === 'function' ? getManagedFiscalYearSelects_() : [];
   const hasEmpty = selects.some(function(select) {
-    return select && (!select.options || select.options.length === 0);
+    return select && (!select.options || select.options.length === 0 || !Array.from(select.options).some(function(option) { return option.value === String(state.currentFiscalYear || getCurrentFiscalYear_()); }));
   });
   if (hasEmpty || !selects.length) {
     try {
@@ -5027,4 +5056,62 @@ init = async function() {
   cacheEnhancedEls_();
   bindBudgetMetaAutosave_();
   setSubjectOrderDirty_(false);
+};
+
+/* Fiscal-year options: stable historical range, preserves explicitly selected years. */
+function getSelectableFiscalYears_() {
+  const selected = Number(state.currentFiscalYear || getCurrentFiscalYear_());
+  const actual = Number(getCurrentFiscalYear_());
+  const first = Math.min(1900, selected);
+  const last = Math.max(actual + 5, selected);
+  const years = [];
+  for (let year = first; year <= last; year += 1) years.push(year);
+  return years;
+}
+
+/* Current fiscal-year shortcut. Uses the existing October-September fiscal calendar. */
+async function returnToCurrentFiscalYear_() {
+  const currentYear = getCurrentFiscalYear_();
+  if (Number(state.currentFiscalYear) === currentYear) return;
+  if (hasUnsavedChanges() && !window.confirm(UNSAVED_CHANGES_MESSAGE)) return;
+  if (typeof discardAllUnsavedChanges === 'function') discardAllUnsavedChanges();
+  saveCurrentFiscalYear(currentYear);
+  populateFiscalYearOptions();
+  await refreshPageForFiscalYearChange_();
+  showToast(`表示年度を ${formatFiscalYearDisplay_(currentYear)} に戻しました`, 'success');
+}
+
+function ensureCurrentFiscalYearButtons_() {
+  getManagedFiscalYearSelects_().forEach(function(select) {
+    if (!select.parentNode) return;
+    const buttonId = select.id + 'ReturnToCurrentYear';
+    let button = document.getElementById(buttonId);
+    if (!button) {
+      const wrapper = document.createElement('div');
+      wrapper.className = 'fiscal-year-shortcut-row';
+      wrapper.style.cssText = 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;';
+      select.parentNode.insertBefore(wrapper, select);
+      wrapper.appendChild(select);
+      button = document.createElement('button');
+      button.id = buttonId;
+      button.type = 'button';
+      button.className = 'button secondary small';
+      button.textContent = '今年度に戻る';
+      button.style.whiteSpace = 'nowrap';
+      button.addEventListener('click', function(event) {
+        event.preventDefault();
+        returnToCurrentFiscalYear_().catch(function(error) { showToast(error.message, 'error'); });
+      });
+      wrapper.appendChild(button);
+    }
+    const currentYear = getCurrentFiscalYear_();
+    button.disabled = Number(state.currentFiscalYear || currentYear) === currentYear;
+    button.title = formatFiscalYearDisplay_(currentYear) + 'に切り替えます';
+  });
+}
+
+const applyFiscalYearUiBeforeCurrentYearShortcut_ = applyFiscalYearUi_;
+applyFiscalYearUi_ = function() {
+  applyFiscalYearUiBeforeCurrentYearShortcut_();
+  ensureCurrentFiscalYearButtons_();
 };
