@@ -2147,6 +2147,12 @@ function triggerFileDownload(blobUrl, fileName) {
 function renderBudgetPdfResult(result) {
   if (!els.budgetPdfResult) return;
   clearBudgetPdfResult();
+  if (!result.pdfBase64) {
+    els.budgetPdfResult.classList.remove('hidden');
+    els.budgetPdfResult.innerHTML = `<div class="budget-pdf-result-title">印刷ウィンドウを開きました</div>
+      <div class="budget-pdf-result-note">印刷ダイアログで「保存先: PDF」を選ぶとPDFとして保存できます。</div>`;
+    return;
+  }
   state.budgetPdfBlobUrl = createBlobUrlFromBase64(result.pdfBase64, result.mimeType);
   els.budgetPdfResult.classList.remove('hidden');
   els.budgetPdfResult.innerHTML = `
@@ -2771,18 +2777,13 @@ function getManagedFiscalYearSelects_() {
 }
 
 function restoreCurrentFiscalYear() {
-  try {
-    const saved = Number(localStorage.getItem(storageKeys.currentFiscalYear) || '');
-    state.currentFiscalYear = Number.isFinite(saved) && saved > 0 ? saved : getCurrentFiscalYear_();
-  } catch (error) {
-    console.warn(error);
-    state.currentFiscalYear = getCurrentFiscalYear_();
-  }
+  // Start each page load on the actual current fiscal year, not a stored historical year.
+  state.currentFiscalYear = getCurrentFiscalYear_();
 }
 
 function saveCurrentFiscalYear(year) {
   const numericYear = Number(year);
-  state.currentFiscalYear = numericYear || getCurrentFiscalYear_();
+  state.currentFiscalYear = Number.isInteger(numericYear) && numericYear >= 2005 ? numericYear : getCurrentFiscalYear_();
   try {
     localStorage.setItem(storageKeys.currentFiscalYear, String(state.currentFiscalYear));
   } catch (error) {
@@ -2919,6 +2920,14 @@ function renderYearSwitchList_() {
 function openSwitchYearModal() {
   renderYearSwitchList_();
   openModal('switchYearModal');
+  window.requestAnimationFrame(function() {
+    const list = els.switchYearList;
+    if (!list) return;
+    const target = list.querySelector('[data-switch-year="' + getCurrentFiscalYear_() + '"]');
+    if (!target) return;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: 'center', inline: 'nearest' });
+  });
 }
 
 async function selectUserAndEnter(user) {
@@ -3617,6 +3626,12 @@ function clearSettlementPdfResult() {
 function renderSettlementPdfResult(result) {
   if (!els.settlementPdfResult) return;
   clearSettlementPdfResult();
+  if (!result.pdfBase64) {
+    const c = els.settlementPdfResult;
+    if (c) { c.classList.remove('hidden');
+      c.innerHTML = `<div class="budget-pdf-result-title">印刷ウィンドウを開きました</div>
+        <div class="budget-pdf-result-note">印刷ダイアログで「保存先: PDF」を選ぶとPDFとして保存できます。</div>`; }
+    return; }
   state.settlementPdfBlobUrl = createBlobUrlFromBase64(result.pdfBase64, result.mimeType);
   els.settlementPdfResult.classList.remove('hidden');
   els.settlementPdfResult.innerHTML = `
@@ -4373,22 +4388,14 @@ async function generateSettlementPdf() {
   if (!window.confirm(`${fiscalYear}年度の決算書PDFを生成しますか？`)) return;
   showLoading('決算書PDFを生成しています...');
   try {
-    const result = await apiPost('accounting/exportSettlementSheet', {
-      currentUser: state.currentUser,
-      fiscalYear: Number(fiscalYear),
-      settlementRows: (state.settlementRows || []).map(function(row) {
-        return {
-          type: row.type || '',
-          subjectCode: row.subjectCode || '',
-          note: row.note || ''
-        };
-      }),
-      settlementMeta: state.settlementMeta
-    });
+    // ブラウザ側でPDFレイアウトを組み立てて印刷ダイアログを開く（GAS不使用）
+    await PdfPrint.settlement(Number(fiscalYear), {
+      budgetRows: (fy) => apiGet('accounting/listBudgetRows', { fiscalYear: fy })
+    }, state.settlementMeta);
     clearUnsavedContext('settlement');
     setUnsavedBaseline('settlement', getSettlementSnapshot());
-    renderSettlementPdfResult(result);
-    showToast('決算書PDFを生成しました', 'success');
+    renderSettlementPdfResult({ fileName: `settlement_${fiscalYear}.pdf` });
+    showToast('印刷ダイアログを開きました。「保存先: PDF」で保存してください', 'success');
   } catch (error) {
     showToast(error.message, 'error');
   } finally {
@@ -4946,13 +4953,12 @@ generateBudgetPdf = async function() {
       fiscalYear: Number(fiscalYear),
       meta: state.budgetMeta
     });
-    const result = await apiPost('accounting/generateBudgetPdf', {
-      currentUser: state.currentUser,
-      fiscalYear: Number(fiscalYear),
-      budgetMeta: state.budgetMeta
-    });
-    renderBudgetPdfResult(result);
-    showToast('予算書PDFを生成しました', 'success');
+    // ブラウザ側でPDFレイアウトを組み立てて印刷ダイアログを開く（GAS不使用）
+    await PdfPrint.budget(Number(fiscalYear), {
+      budgetRows: (fy) => apiGet('accounting/listBudgetRows', { fiscalYear: fy })
+    }, state.budgetMeta);
+    renderBudgetPdfResult({ fileName: `budget_${fiscalYear}.pdf`, infoOnly: true });
+    showToast('印刷ダイアログを開きました。「保存先: PDF」で保存してください', 'success');
   } catch (error) {
     showToast(error.message, 'error');
   } finally {
@@ -5024,22 +5030,14 @@ generateSettlementPdf = async function() {
       meta: state.settlementMeta,
       notes: getSettlementNotesMap_()
     });
-    const result = await apiPost('accounting/exportSettlementSheet', {
-      currentUser: state.currentUser,
-      fiscalYear: Number(fiscalYear),
-      settlementRows: (state.settlementRows || []).map(function(row) {
-        return {
-          type: row.type || '',
-          subjectCode: row.subjectCode || '',
-          note: row.note || ''
-        };
-      }),
-      settlementMeta: state.settlementMeta
-    });
+    // ブラウザ側でPDFレイアウトを組み立てて印刷ダイアログを開く（GAS不使用）
+    await PdfPrint.settlement(Number(fiscalYear), {
+      budgetRows: (fy) => apiGet('accounting/listBudgetRows', { fiscalYear: fy })
+    }, state.settlementMeta);
     clearUnsavedContext('settlement');
     setUnsavedBaseline('settlement', getSettlementSnapshot());
-    renderSettlementPdfResult(result);
-    showToast('決算書PDFを生成しました', 'success');
+    renderSettlementPdfResult({ fileName: `settlement_${fiscalYear}.pdf` });
+    showToast('印刷ダイアログを開きました。「保存先: PDF」で保存してください', 'success');
   } catch (error) {
     showToast(error.message, 'error');
   } finally {
@@ -5062,9 +5060,56 @@ init = async function() {
 function getSelectableFiscalYears_() {
   const selected = Number(state.currentFiscalYear || getCurrentFiscalYear_());
   const actual = Number(getCurrentFiscalYear_());
-  const first = Math.min(1900, selected);
+  const first = 2005; // 平成17年度以降
   const last = Math.max(actual + 5, selected);
   const years = [];
   for (let year = first; year <= last; year += 1) years.push(year);
   return years;
 }
+
+/* Current fiscal-year shortcut. Uses the existing October-September fiscal calendar. */
+async function returnToCurrentFiscalYear_() {
+  const currentYear = getCurrentFiscalYear_();
+  if (Number(state.currentFiscalYear) === currentYear) return;
+  if (hasUnsavedChanges() && !window.confirm(UNSAVED_CHANGES_MESSAGE)) return;
+  if (typeof discardAllUnsavedChanges === 'function') discardAllUnsavedChanges();
+  saveCurrentFiscalYear(currentYear);
+  populateFiscalYearOptions();
+  await refreshPageForFiscalYearChange_();
+  showToast(`表示年度を ${formatFiscalYearDisplay_(currentYear)} に戻しました`, 'success');
+}
+
+function ensureCurrentFiscalYearButtons_() {
+  getManagedFiscalYearSelects_().forEach(function(select) {
+    if (!select.parentNode) return;
+    const buttonId = select.id + 'ReturnToCurrentYear';
+    let button = document.getElementById(buttonId);
+    if (!button) {
+      const wrapper = document.createElement('div');
+      wrapper.className = 'fiscal-year-shortcut-row';
+      wrapper.style.cssText = 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;';
+      select.parentNode.insertBefore(wrapper, select);
+      wrapper.appendChild(select);
+      button = document.createElement('button');
+      button.id = buttonId;
+      button.type = 'button';
+      button.className = 'button secondary small';
+      button.textContent = '今年度に戻る';
+      button.style.whiteSpace = 'nowrap';
+      button.addEventListener('click', function(event) {
+        event.preventDefault();
+        returnToCurrentFiscalYear_().catch(function(error) { showToast(error.message, 'error'); });
+      });
+      wrapper.appendChild(button);
+    }
+    const currentYear = getCurrentFiscalYear_();
+    button.disabled = Number(state.currentFiscalYear || currentYear) === currentYear;
+    button.title = formatFiscalYearDisplay_(currentYear) + 'に切り替えます';
+  });
+}
+
+const applyFiscalYearUiBeforeCurrentYearShortcut_ = applyFiscalYearUi_;
+applyFiscalYearUi_ = function() {
+  applyFiscalYearUiBeforeCurrentYearShortcut_();
+  ensureCurrentFiscalYearButtons_();
+};
