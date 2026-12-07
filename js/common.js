@@ -17,7 +17,8 @@ function calcFiscalYear(dateStr) {
   if (!dateStr) return '';
   const parts = dateStr.split('-').map(Number);
   if (parts.length < 2) return '';
-  return parts[1] >= 10 ? parts[0] + 1 : parts[0];
+  // 会計システムと同じ年度判定: 10月開始～翌年9月終了、開始年を年度名にする
+  return parts[1] >= 10 ? parts[0] : parts[0] - 1;
 }
 
 function calcDriverAllowance(roundedKm) {
