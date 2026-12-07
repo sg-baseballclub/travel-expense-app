@@ -4,6 +4,10 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('returnDistance').addEventListener('input', updateRoundTripDistance);
   document.getElementById('separateReturn').addEventListener('change', updateRoundTripDistance);
   updateRoundTripDistance();
+  // 年度の初期値 = 今年度（10月開始・開始年命名）
+  const now = new Date();
+  document.getElementById('tripFiscalYearInput').value =
+    now.getMonth() + 1 >= 10 ? now.getFullYear() : now.getFullYear() - 1;
   initUnsavedChangesGuard({ formSelector: '#tripAddForm' });
   refreshUnsavedChangesBaseline();
 });
@@ -26,6 +30,7 @@ async function submitTrip(event) {
     returnFrom: document.getElementById('returnFrom').value.trim(),
     returnTo: document.getElementById('returnTo').value.trim(),
     routeNote: document.getElementById('routeNote').value.trim(),
+    fiscalYear: Number(document.getElementById('tripFiscalYearInput').value) || null,
     outboundDistance: toNumber(document.getElementById('outboundDistance').value),
     separateReturn: document.getElementById('separateReturn').checked,
     returnDistance: toNumber(document.getElementById('returnDistance').value)

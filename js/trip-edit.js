@@ -24,6 +24,7 @@ async function initPage() {
     }
     document.getElementById('currentTripName').value = trip.tripName;
     document.getElementById('tripName').value = trip.tripName;
+    document.getElementById('tripFiscalYearInput').value = trip.fiscalYear || '';
     document.getElementById('departureFrom').value = trip.departureFrom || '';
     document.getElementById('arrivalTo').value = trip.arrivalTo || '';
     document.getElementById('returnFrom').value = trip.returnFrom || '';
@@ -59,6 +60,7 @@ async function updateTrip(event) {
     returnFrom: document.getElementById('returnFrom').value.trim(),
     returnTo: document.getElementById('returnTo').value.trim(),
     routeNote: document.getElementById('routeNote').value.trim(),
+    fiscalYear: Number(document.getElementById('tripFiscalYearInput').value) || null,
     outboundDistance: toNumber(document.getElementById('outboundDistance').value),
     separateReturn: document.getElementById('separateReturn').checked,
     returnDistance: toNumber(document.getElementById('returnDistance').value)
