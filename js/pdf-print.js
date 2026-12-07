@@ -34,7 +34,7 @@
 
   // ---- 印刷用HTMLの組立 ----
   const CSS = `
-    @page { size: A4; margin: 18mm 15mm; }
+    @page { size: A4 landscape; margin: 14mm 12mm; }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body { font-family: "Hiragino Kaku Gothic ProN", "Yu Gothic", "Meiryo", "Noto Sans CJK JP", sans-serif;
            color: #111; font-size: 12px; line-height: 1.5; }
