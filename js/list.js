@@ -57,6 +57,10 @@ async function loadData() {
 function populateFilters() {
   const years = [...new Set(allTravelRecords.map(item => item.fiscalYear).filter(Boolean))].sort((a, b) => b - a);
   fillSimpleSelect('filterFiscalYear', years);
+  // 開いた時点の今年度を既定選択（10月開始・開始年命名）
+  const now = new Date();
+  const currentFy = String(now.getMonth() + 1 >= 10 ? now.getFullYear() : now.getFullYear() - 1);
+  if (years.includes(currentFy)) document.getElementById('filterFiscalYear').value = currentFy;
   fillSimpleSelect('filterDriverName', [...allMembers].sort((a, b) => String(a).localeCompare(String(b), 'ja')));
   fillSimpleSelect('filterTripName', [...allTrips].sort((a, b) => String(a.tripName).localeCompare(String(b.tripName), 'ja')), 'tripName', 'tripName');
 }
