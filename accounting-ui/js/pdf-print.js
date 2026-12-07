@@ -34,7 +34,7 @@
 
   // ---- 印刷用HTMLの組立 ----
   const CSS = `
-    @page { size: A4 landscape; margin: 14mm 12mm; }
+    /* 用紙は帳票ごとに上書き */
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body { font-family: "Hiragino Kaku Gothic ProN", "Yu Gothic", "Meiryo", "Noto Sans CJK JP", sans-serif;
            color: #111; font-size: 12px; line-height: 1.5; }
@@ -58,10 +58,11 @@
     @media print { .no-print { display: none; } }
   `;
 
-  function openPrintWindow(title, bodyHtml) {
+  function openPrintWindow(title, bodyHtml, opts) {
     const w = window.open('', '_blank');
     if (!w) { alert('印刷用ウィンドウを開けませんでした。ポップアップブロックを解除してください。'); return; }
-    w.document.write(`<!DOCTYPE html><html lang="ja"><head><meta charset="UTF-8"><title>${title}</title><style>${CSS}</style></head><body>
+    const pageCss = (opts && opts.page) ? `@page { size: ${opts.page}; margin: ${(opts.margin) || '18mm 15mm'}; }` : '@page { size: A4; margin: 18mm 15mm; }';
+    w.document.write(`<!DOCTYPE html><html lang="ja"><head><meta charset="UTF-8"><title>${title}</title><style>${CSS}${pageCss}</style></head><body>
       <div class="no-print">
         <button onclick="window.print()">🖨 印刷 / PDF保存</button>
         <button onclick="window.close()">閉じる</button>
@@ -115,7 +116,7 @@
       <table style="margin-top:4mm">
         <tbody><tr class="balance-row"><td>差引額（収入 − 支出）</td><td class="num">${yen(incomeTotal - expenseTotal)} 円</td><td></td></tr></tbody>
       </table>`;
-    openPrintWindow(`予算書_${fiscalYear}年度`, body);
+    openPrintWindow(`予算書_${fiscalYear}年度`, body, { page: 'A4 portrait' });
   }
 
   // ---- 決算書 ----
@@ -154,7 +155,7 @@
         <tbody><tr class="balance-row"><td>差引額（収入 − 支出・決算ベース）</td>
         <td class="num">${yen(sumA(income) - sumA(expense))} 円</td><td></td></tr></tbody>
       </table>`;
-    openPrintWindow(`決算書_${fiscalYear}年度`, body);
+    openPrintWindow(`決算書_${fiscalYear}年度`, body, { page: 'A4 portrait' });
   }
 
   // ---- 受領証（元の受領証出力シートと同じレイアウト） ----
