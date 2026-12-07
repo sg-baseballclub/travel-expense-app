@@ -48,6 +48,10 @@
     td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
     tr.total td { background: #fafafa; font-weight: 700; }
     .balance-row td { border-top: 2px solid #111; font-weight: 700; }
+    .sign-cell { min-width: 22mm; }
+    .doc-sub { font-size: 12px; margin-bottom: 2mm; }
+    table { page-break-inside: auto; }
+    tr { page-break-inside: avoid; }
     .print-note { margin-top: 6mm; font-size: 10px; color: #555; }
     .no-print { position: fixed; top: 10px; right: 10px; z-index: 99; }
     .no-print button { font-size: 14px; padding: 8px 16px; margin-left: 6px; cursor: pointer; }
@@ -153,39 +157,66 @@
     openPrintWindow(`決算書_${fiscalYear}年度`, body);
   }
 
-  // ---- 受領証 ----
+  // ---- 受領証（元の受領証出力シートと同じレイアウト） ----
   async function receipt(records) {
+    const fmtDate = (s) => String(s || '').replace(/-/g, '/');
+    const km = (v) => (v === null || v === undefined || v === '' ? '' : Number(v).toFixed(1) + ' km');
+    const yenCell = (v) => (Number(v) || 0).toLocaleString('ja-JP') + ' 円';
+
+    // 運転者ごとの支給額合計
+    const byDriver = {};
+    for (const r of records) {
+      const name = r.driverName || '';
+      byDriver[name] = (byDriver[name] || 0) + (Number(r.paymentAmount) || 0);
+    }
+    const driverRows = Object.keys(byDriver).sort((a, b) => String(a).localeCompare(String(b), 'ja'));
+    const grandTotal = records.reduce((s, r) => s + (Number(r.paymentAmount) || 0), 0);
+
     const bodyRows = records.map((r) => `
       <tr>
-        <td>${escape_(r.travelDate || '')}</td>
+        <td>${escape_(fmtDate(r.travelDate))}</td>
         <td>${escape_(r.controlNo || '')}</td>
         <td>${escape_(r.tripName || '')}</td>
         <td>${escape_(r.arrivalTo || '')}</td>
-        <td class="num">${r.roundTripDistance != null ? Number(r.roundTripDistance).toFixed(1) : ''}</td>
-        <td class="num">${yen(r.driverAllowance)}</td>
-        <td class="num">${yen(r.gasolineFee)}</td>
-        <td class="num">${yen(r.parkingFee)}</td>
-        <td class="num">${yen(r.tollFee)}</td>
-        <td class="num">${yen(r.otherFee)}</td>
-        <td class="num">${yen(r.paymentAmount)}</td>
+        <td class="num">${escape_(km(r.roundTripDistance))}</td>
+        <td class="num">${yenCell(r.driverAllowance)}</td>
+        <td class="num">${yenCell(r.gasolineFee)}</td>
+        <td class="num">${yenCell(r.parkingFee)}</td>
+        <td class="num">${yenCell(r.tollFee)}</td>
+        <td class="num">${yenCell(r.otherFee)}</td>
+        <td class="num">${yenCell(r.paymentAmount)}</td>
         <td>${escape_(r.driverName || '')}</td>
+        <td class="sign-cell"></td>
       </tr>`).join('');
-    const total = records.reduce((s, r) => s + (Number(r.paymentAmount) || 0), 0);
+
+    const driverTable = driverRows.map((name) => `
+      <tr><td>${escape_(name)}</td><td class="num">${yenCell(byDriver[name])}</td></tr>`).join('');
+
+    const out = new Date(Date.now() + 9 * 3600 * 1000);
+    const outTs = `${out.getUTCFullYear()}/${out.getUTCMonth() + 1}/${out.getUTCDate()} ` +
+      `${String(out.getUTCHours()).padStart(2,'0')}:${String(out.getUTCMinutes()).padStart(2,'0')}`;
+
     const body = `
       <div class="doc-title">宍粟市野球部旅費受領証</div>
-      <div class="doc-meta"><span>出力日時: ${new Date(Date.now() + 9 * 3600 * 1000).toISOString().replace('T',' ').slice(0,16).replace('-', '/')}</span><span>件数: ${records.length}件</span></div>
+      <div class="doc-sub">宍粟市野球部旅費として、下記のとおり</div>
+      <div class="doc-meta"><span>出力日時: ${outTs}</span><span>件数: ${records.length}件</span></div>
       <table>
         <thead><tr>
-          <th>日付</th><th>管理番号</th><th>旅行名</th><th>到着地</th><th class="num">往復(km)</th>
-          <th class="num">手当</th><th class="num">ガソリン</th><th class="num">駐車場</th><th class="num">高速</th><th class="num">その他</th>
-          <th class="num">支給額</th><th>運転者</th>
+          <th>旅行発生日</th><th>管理番号</th><th>旅行名</th><th>会場名</th><th class="num">往復距離</th>
+          <th class="num">運転手当</th><th class="num">ガソリン代</th><th class="num">駐車場利用料</th>
+          <th class="num">高速道路利用料</th><th class="num">その他</th><th class="num">支給額</th>
+          <th>運転者</th><th style="width:22mm">受領印又は署名</th>
         </tr></thead>
-        <tbody>${bodyRows}
-        <tr class="total"><td colspan="10">合計</td><td class="num">${yen(total)}</td><td></td></tr></tbody>
+        <tbody>${bodyRows}</tbody>
       </table>
-      <div class="print-note">上記のとおり旅費を支給しました。</div>`;
+      <div class="section-title" style="margin-top:8mm">運転者ごとの支給額合計</div>
+      <table style="width:70mm">
+        <thead><tr><th>運転者</th><th class="num">支給額合計</th></tr></thead>
+        <tbody>${driverRows.length ? driverTable : '<tr><td>該当なし</td><td class="num">0 円</td></tr>'}
+        <tr class="total"><td>合計</td><td class="num">${yenCell(grandTotal)}</td></tr></tbody>
+      </table>`;
     openPrintWindow('旅費受領証', body);
   }
 
-  global.PdfPrint = { budget, settlement, receipt, eraLabel };
+    global.PdfPrint = { budget, settlement, receipt, eraLabel };
 })(window);
