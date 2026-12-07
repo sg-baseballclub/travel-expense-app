@@ -35,6 +35,7 @@ const state = {
     pendingEvidenceFile: null
   },
   memberRows: [],
+  memberOrderInitialRows: [],
   selectedMember: null,
   memberForm: {
     mode: 'create',
@@ -46,7 +47,13 @@ const state = {
     mode: 'create',
     subjectCode: ''
   },
-  budgetRows: []
+  budgetRows: [],
+  budgetPreviousSummary: {
+    incomeTotal: 0,
+    expenseTotal: 0,
+    balance: 0
+  },
+  budgetPdfBlobUrl: ''
 };
 
 const els = {
@@ -172,6 +179,9 @@ const els = {
 
 
   memberKeyword: document.getElementById('memberKeyword'),
+  saveMemberOrderButton: document.getElementById('saveMemberOrderButton'),
+  resetMemberOrderButton: document.getElementById('resetMemberOrderButton'),
+  memberOrderStatus: document.getElementById('memberOrderStatus'),
   searchMembersButton: document.getElementById('searchMembersButton'),
   reloadMembersButton: document.getElementById('reloadMembersButton'),
   openMemberCreateButton: document.getElementById('openMemberCreateButton'),
@@ -219,7 +229,9 @@ const els = {
   budgetFiscalYear: document.getElementById('budgetFiscalYear'),
   budgetTypeFilter: document.getElementById('budgetTypeFilter'),
   reloadBudgetButton: document.getElementById('reloadBudgetButton'),
+  exportBudgetPdfButton: document.getElementById('exportBudgetPdfButton'),
   saveBudgetButton: document.getElementById('saveBudgetButton'),
+  budgetPdfResult: document.getElementById('budgetPdfResult'),
   budgetTotalAmount: document.getElementById('budgetTotalAmount'),
   budgetActualAmount: document.getElementById('budgetActualAmount'),
   budgetDiffAmount: document.getElementById('budgetDiffAmount'),
@@ -237,6 +249,7 @@ document.addEventListener('DOMContentLoaded', init);
 
 async function init() {
   bindEvents();
+  bindUnsavedChangeListeners();
   populateFiscalYearOptions();
   restoreCurrentUser();
   await loadUsers();
@@ -266,13 +279,11 @@ function bindEvents() {
   els.refreshHomeButton.addEventListener('click', function() { loadHomeSummary(); });
 
   els.goExpensesButton.addEventListener('click', function() {
-    switchPage('expenses');
-    loadExpenseList();
+    if (switchPage('expenses')) loadExpenseList();
   });
   els.goExpenseCreateButton.addEventListener('click', openExpenseCreateForm);
   els.goIncomesButton.addEventListener('click', function() {
-    switchPage('incomes');
-    loadIncomeList();
+    if (switchPage('incomes')) loadIncomeList();
   });
   els.goIncomeCreateButton.addEventListener('click', openIncomeCreateForm);
   els.openTravelTransferFromHome.addEventListener('click', function() { openTravelTransferModal(); });
@@ -292,8 +303,7 @@ function bindEvents() {
   });
   els.deleteExpenseButton.addEventListener('click', deleteSelectedExpense);
   els.backToExpenseListButton.addEventListener('click', function() {
-    switchPage('expenses');
-    loadExpenseList();
+    if (switchPage('expenses')) loadExpenseList();
   });
   els.resetExpenseFormButton.addEventListener('click', function() {
     if (state.expenseForm.mode === 'edit' && state.selectedExpense && state.selectedExpense.voucher) {
@@ -323,8 +333,7 @@ function bindEvents() {
   });
   els.deleteIncomeButton.addEventListener('click', deleteSelectedIncome);
   els.backToIncomeListButton.addEventListener('click', function() {
-    switchPage('incomes');
-    loadIncomeList();
+    if (switchPage('incomes')) loadIncomeList();
   });
   els.resetIncomeFormButton.addEventListener('click', function() {
     if (state.incomeForm.mode === 'edit' && state.selectedIncome && state.selectedIncome.voucher) {
@@ -340,12 +349,14 @@ function bindEvents() {
   els.incomeRemoveEvidenceCheckbox.addEventListener('change', renderIncomeFormEvidenceInfo);
 
 
-  els.searchMembersButton.addEventListener('click', function() { loadMemberMaster(); });
-  els.reloadMembersButton.addEventListener('click', function() { loadUsers().then(loadMemberMaster); });
+  els.searchMembersButton.addEventListener('click', renderMemberTable);
+  els.reloadMembersButton.addEventListener('click', reloadMemberMaster);
+  els.saveMemberOrderButton.addEventListener('click', saveMemberOrder);
+  els.resetMemberOrderButton.addEventListener('click', resetMemberOrder);
   els.memberKeyword.addEventListener('keydown', function(event) {
     if (event.key === 'Enter') {
       event.preventDefault();
-      loadMemberMaster();
+      renderMemberTable();
     }
   });
   els.openMemberCreateButton.addEventListener('click', openMemberCreateModal);
@@ -374,8 +385,17 @@ function bindEvents() {
   els.subjectFormSaveButton.addEventListener('click', saveSubject);
 
   els.reloadBudgetButton.addEventListener('click', function() { loadBudgetPage(); });
-  els.budgetFiscalYear.addEventListener('change', function() { loadBudgetPage(); });
+  els.budgetFiscalYear.addEventListener('change', function() {
+    const previousValue = els.budgetFiscalYear.dataset.loadedValue || '';
+    if (hasUnsavedChanges('budget') && !window.confirm(UNSAVED_CHANGES_MESSAGE)) {
+      if (previousValue) els.budgetFiscalYear.value = previousValue;
+      return;
+    }
+    clearUnsavedContext('budget');
+    loadBudgetPage({ force: true });
+  });
   els.budgetTypeFilter.addEventListener('change', function() { renderBudgetTable(); });
+  els.exportBudgetPdfButton.addEventListener('click', generateBudgetPdf);
   els.saveBudgetButton.addEventListener('click', saveBudgetRows);
 
   els.searchTravelTransferButton.addEventListener('click', function() { loadTravelTransferList(); });
@@ -389,7 +409,7 @@ function bindEvents() {
   document.querySelectorAll('.side-nav-button[data-page]').forEach(function(button) {
     button.addEventListener('click', function() {
       const page = button.dataset.page;
-      switchPage(page);
+      if (!switchPage(page)) return;
       if (page === 'home') loadHomeSummary();
       if (page === 'expenses') loadExpenseList();
       if (page === 'expense-form' && !state.expenseForm.voucherNo && state.expenseForm.mode !== 'edit') prepareExpenseForm('create');
@@ -469,17 +489,279 @@ function showAppShell() {
   els.appShell.classList.remove('hidden');
 }
 
-function switchPage(pageName) {
+
+const UNSAVED_CHANGES_MESSAGE = '保存していない内容があります。このまま移動すると入力内容は破棄されます。よろしいですか？';
+const unsavedState = {
+  baselines: {},
+  dirty: {},
+  listenersBound: false
+};
+
+function clonePlain(value) {
+  return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+}
+
+function setUnsavedBaseline(context, snapshot) {
+  unsavedState.baselines[context] = snapshot;
+  delete unsavedState.dirty[context];
+}
+
+function updateUnsavedContext(context, snapshot) {
+  if (!(context in unsavedState.baselines)) {
+    setUnsavedBaseline(context, snapshot);
+    return;
+  }
+  if (unsavedState.baselines[context] === snapshot) {
+    delete unsavedState.dirty[context];
+    return;
+  }
+  unsavedState.dirty[context] = true;
+}
+
+function clearUnsavedContext(context) {
+  delete unsavedState.baselines[context];
+  delete unsavedState.dirty[context];
+}
+
+function hasUnsavedChanges(context) {
+  if (context) return !!unsavedState.dirty[context];
+  return Object.keys(unsavedState.dirty).some(function(key) { return !!unsavedState.dirty[key]; });
+}
+
+function confirmDiscardUnsavedChanges() {
+  if (!hasUnsavedChanges()) return true;
+  return window.confirm(UNSAVED_CHANGES_MESSAGE);
+}
+
+function getCurrentPageName() {
+  const active = document.querySelector('.page-section.active');
+  return active ? String(active.id || '').replace(/^page-/, '') : '';
+}
+
+function getUnsavedContextForPage(pageName) {
+  if (pageName === 'expense-form') return 'expenseForm';
+  if (pageName === 'income-form') return 'incomeForm';
+  if (pageName === 'budget') return 'budget';
+  if (pageName === 'members') return 'memberOrder';
+  return '';
+}
+
+function getUnsavedContextForModal(modalId) {
+  if (modalId === 'memberFormModal') return 'memberForm';
+  if (modalId === 'subjectFormModal') return 'subjectForm';
+  return '';
+}
+
+function getOpenDirtyModalId() {
+  if (els.memberFormModal && !els.memberFormModal.classList.contains('hidden') && hasUnsavedChanges('memberForm')) return 'memberFormModal';
+  if (els.subjectFormModal && !els.subjectFormModal.classList.contains('hidden') && hasUnsavedChanges('subjectForm')) return 'subjectFormModal';
+  return '';
+}
+
+function getExpenseFormSnapshot() {
+  return JSON.stringify({
+    mode: state.expenseForm.mode,
+    voucherNo: state.expenseForm.voucherNo,
+    fiscalYear: els.formFiscalYear.value,
+    expenseDate: els.formExpenseDate.value,
+    subjectCode: els.formSubjectSelect.value,
+    summary: els.formSummary.value,
+    payee: els.formPayee.value,
+    amount: els.formAmount.value,
+    travelControlNo: els.formRelatedTravelControlNo.value,
+    note: els.formNote.value,
+    removeEvidence: els.removeEvidenceCheckbox.checked,
+    pendingEvidenceName: state.expenseForm.pendingEvidenceFile ? state.expenseForm.pendingEvidenceFile.name : '',
+    pendingEvidenceSize: state.expenseForm.pendingEvidenceFile ? state.expenseForm.pendingEvidenceFile.size : 0,
+    existingEvidenceId: state.expenseForm.existingEvidence ? (state.expenseForm.existingEvidence['DriveFileId'] || state.expenseForm.existingEvidence['DriveUrl'] || '') : ''
+  });
+}
+
+function getIncomeFormSnapshot() {
+  return JSON.stringify({
+    mode: state.incomeForm.mode,
+    voucherNo: state.incomeForm.voucherNo,
+    fiscalYear: els.incomeFormFiscalYear.value,
+    incomeDate: els.incomeFormDate.value,
+    subjectCode: els.incomeFormSubjectSelect.value,
+    summary: els.incomeFormSummary.value,
+    payer: els.incomeFormPayer.value,
+    amount: els.incomeFormAmount.value,
+    note: els.incomeFormNote.value,
+    removeEvidence: els.incomeRemoveEvidenceCheckbox.checked,
+    pendingEvidenceName: state.incomeForm.pendingEvidenceFile ? state.incomeForm.pendingEvidenceFile.name : '',
+    pendingEvidenceSize: state.incomeForm.pendingEvidenceFile ? state.incomeForm.pendingEvidenceFile.size : 0,
+    existingEvidenceId: state.incomeForm.existingEvidence ? (state.incomeForm.existingEvidence['DriveFileId'] || state.incomeForm.existingEvidence['DriveUrl'] || '') : ''
+  });
+}
+
+function getMemberFormSnapshot() {
+  return JSON.stringify({
+    mode: state.memberForm.mode,
+    originalName: state.memberForm.originalName || '',
+    name: els.memberFormName.value
+  });
+}
+
+function getMemberOrderSnapshot() {
+  return JSON.stringify((state.memberRows || []).map(function(row) { return row.name || ''; }));
+}
+
+function getSubjectFormSnapshot() {
+  return JSON.stringify({
+    mode: state.subjectForm.mode,
+    subjectCode: state.subjectForm.subjectCode || '',
+    codeValue: els.subjectFormCode.value,
+    name: els.subjectFormName.value,
+    type: els.subjectFormType.value,
+    sortOrder: els.subjectFormSortOrder.value,
+    note: els.subjectFormNote.value,
+    enabled: els.subjectFormEnabled.checked
+  });
+}
+
+function getBudgetSnapshot() {
+  return JSON.stringify({
+    fiscalYear: els.budgetFiscalYear.value,
+    rows: (state.budgetRows || []).map(function(row) {
+      return {
+        type: row.type || '',
+        subjectCode: row.subjectCode || '',
+        initialBudget: Number(row.initialBudget || 0),
+        note: row.note || ''
+      };
+    })
+  });
+}
+
+function discardUnsavedChangesForContext(context) {
+  if (context === 'expenseForm') {
+    prepareExpenseForm(state.expenseForm.mode || 'create', clonePlain(state.expenseForm.initialSource) || {});
+    return;
+  }
+  if (context === 'incomeForm') {
+    prepareIncomeForm(state.incomeForm.mode || 'create', clonePlain(state.incomeForm.initialSource) || {});
+    return;
+  }
+  if (context === 'memberForm') {
+    if ((state.memberForm.mode || 'create') === 'edit') {
+      openMemberEditModal(clonePlain(state.memberForm.initialMember) || { name: state.memberForm.originalName || '' });
+    } else {
+      openMemberCreateModal();
+    }
+    return;
+  }
+  if (context === 'memberOrder') {
+    state.memberRows = clonePlain(state.memberOrderInitialRows) || [];
+    renderMemberTable();
+    setUnsavedBaseline('memberOrder', getMemberOrderSnapshot());
+    return;
+  }
+  if (context === 'subjectForm') {
+    if ((state.subjectForm.mode || 'create') === 'edit') {
+      openSubjectEditModal(clonePlain(state.subjectForm.initialSubject) || {});
+    } else {
+      openSubjectCreateModal();
+    }
+    return;
+  }
+  if (context === 'budget') {
+    state.budgetRows = clonePlain(state.budgetInitialRows) || [];
+    state.budgetPreviousSummary = clonePlain(state.budgetInitialSummary) || { incomeTotal: 0, expenseTotal: 0, balance: 0 };
+    renderBudgetTable();
+    setUnsavedBaseline('budget', getBudgetSnapshot());
+  }
+}
+
+function discardAllUnsavedChanges() {
+  ['memberForm', 'subjectForm', 'expenseForm', 'incomeForm', 'budget', 'memberOrder'].forEach(function(context) {
+    if (!hasUnsavedChanges(context)) return;
+    discardUnsavedChangesForContext(context);
+    clearUnsavedContext(context);
+  });
+}
+
+function bindUnsavedChangeListeners() {
+  if (unsavedState.listenersBound) return;
+  unsavedState.listenersBound = true;
+
+  [
+    els.formFiscalYear, els.formExpenseDate, els.formSubjectSelect, els.formSummary, els.formPayee,
+    els.formAmount, els.formRelatedTravelControlNo, els.formNote, els.formEvidenceFile, els.removeEvidenceCheckbox
+  ].forEach(function(el) {
+    if (!el) return;
+    ['input', 'change'].forEach(function(eventName) {
+      el.addEventListener(eventName, function() { updateUnsavedContext('expenseForm', getExpenseFormSnapshot()); });
+    });
+  });
+
+  [
+    els.incomeFormFiscalYear, els.incomeFormDate, els.incomeFormSubjectSelect, els.incomeFormSummary,
+    els.incomeFormPayer, els.incomeFormAmount, els.incomeFormNote, els.incomeFormEvidenceFile, els.incomeRemoveEvidenceCheckbox
+  ].forEach(function(el) {
+    if (!el) return;
+    ['input', 'change'].forEach(function(eventName) {
+      el.addEventListener(eventName, function() { updateUnsavedContext('incomeForm', getIncomeFormSnapshot()); });
+    });
+  });
+
+  [els.memberFormName].forEach(function(el) {
+    if (!el) return;
+    ['input', 'change'].forEach(function(eventName) {
+      el.addEventListener(eventName, function() { updateUnsavedContext('memberForm', getMemberFormSnapshot()); });
+    });
+  });
+
+  [els.subjectFormCode, els.subjectFormName, els.subjectFormType, els.subjectFormSortOrder, els.subjectFormNote, els.subjectFormEnabled].forEach(function(el) {
+    if (!el) return;
+    ['input', 'change'].forEach(function(eventName) {
+      el.addEventListener(eventName, function() { updateUnsavedContext('subjectForm', getSubjectFormSnapshot()); });
+    });
+  });
+
+  window.addEventListener('beforeunload', function(event) {
+    if (!hasUnsavedChanges()) return;
+    event.preventDefault();
+    event.returnValue = '';
+  });
+}
+
+function switchPage(pageName, options) {
+  const opts = options || {};
+  const currentPage = getCurrentPageName();
+  if (!opts.force) {
+    const modalId = getOpenDirtyModalId();
+    if (modalId) {
+      if (!confirmDiscardUnsavedChanges()) return false;
+      closeModal(modalId, { force: true });
+    }
+    const currentContext = getUnsavedContextForPage(currentPage);
+    if (currentPage && currentPage !== pageName && currentContext && hasUnsavedChanges(currentContext)) {
+      if (!confirmDiscardUnsavedChanges()) return false;
+      discardUnsavedChangesForContext(currentContext);
+      clearUnsavedContext(currentContext);
+    }
+  }
   document.querySelectorAll('.page-section').forEach(function(section) {
     section.classList.toggle('active', section.id === `page-${pageName}`);
   });
   document.querySelectorAll('.side-nav-button[data-page]').forEach(function(button) {
     button.classList.toggle('active', button.dataset.page === pageName);
   });
+  return true;
 }
 
 function openModal(id) { document.getElementById(id).classList.remove('hidden'); }
-function closeModal(id) { document.getElementById(id).classList.add('hidden'); }
+function closeModal(id, options) {
+  const opts = options || {};
+  const context = getUnsavedContextForModal(id);
+  if (!opts.force && context && hasUnsavedChanges(context)) {
+    if (!confirmDiscardUnsavedChanges()) return false;
+  }
+  if (context) clearUnsavedContext(context);
+  document.getElementById(id).classList.add('hidden');
+  return true;
+}
 
 function openSwitchUserModal() {
   openModal('switchUserModal');
@@ -577,6 +859,8 @@ function renderUserList(container, users, keyword, onSelect) {
 }
 
 async function selectUserAndEnter(user) {
+  if (hasUnsavedChanges() && !window.confirm(UNSAVED_CHANGES_MESSAGE)) return;
+  discardAllUnsavedChanges();
   saveCurrentUser(user);
   showAppShell();
   await loadSubjects();
@@ -588,60 +872,215 @@ async function selectUserAndEnter(user) {
 }
 
 async function switchCurrentUser(user) {
+  if (hasUnsavedChanges() && !window.confirm(UNSAVED_CHANGES_MESSAGE)) return;
+  discardAllUnsavedChanges();
   saveCurrentUser(user);
   closeModal('switchUserModal');
   showToast(`現在ユーザーを ${user.name} さんに切り替えました`, 'success');
 }
 
 
-async function loadMemberMaster() {
+async function loadMemberMaster(options) {
+  const opts = options || {};
   if (!state.currentUser) return showUserSelectScreen();
+  if (!opts.force && hasUnsavedChanges('memberOrder')) {
+    if (!window.confirm(UNSAVED_CHANGES_MESSAGE)) return;
+    discardUnsavedChangesForContext('memberOrder');
+    clearUnsavedContext('memberOrder');
+  }
   showLoading('部員一覧を読み込んでいます...');
   try {
-    const keyword = (els.memberKeyword.value || '').trim();
-    const source = state.users.length ? state.users.slice() : (await apiGet('accounting/listMemberMaster', { keyword: keyword })).users || [];
-    const rows = source.filter(function(user) {
-      return !keyword || String(user.name || '').indexOf(keyword) !== -1;
-    }).sort(function(a, b) {
-      return String(a.name || '').localeCompare(String(b.name || ''), 'ja');
+    const result = await apiGet('accounting/listMemberMaster', {});
+    const rows = (result.users || []).map(function(user, index) {
+      return Object.assign({}, user, { __sheetOrder: index + 1 });
     });
     state.memberRows = rows;
+    state.memberOrderInitialRows = clonePlain(rows) || [];
     renderMemberTable();
+    setUnsavedBaseline('memberOrder', getMemberOrderSnapshot());
     if (state.selectedMember) {
-      const matched = rows.find(function(row) { return row.name === state.selectedMember.name; });
+      const matched = state.memberRows.find(function(row) { return row.name === state.selectedMember.name; });
       matched ? renderMemberDetail(matched) : clearMemberDetail();
     } else {
       clearMemberDetail();
     }
   } catch (error) {
     state.memberRows = [];
+    state.memberOrderInitialRows = [];
     renderMemberTable();
     clearMemberDetail();
+    clearUnsavedContext('memberOrder');
     showToast(error.message, 'error');
   } finally {
     hideLoading();
   }
 }
 
+function getFilteredMemberRows() {
+  const keyword = (els.memberKeyword.value || '').trim();
+  return (state.memberRows || []).filter(function(user) {
+    return !keyword || String(user.name || '').indexOf(keyword) !== -1;
+  });
+}
+
+function canReorderMembers() {
+  return !(els.memberKeyword.value || '').trim();
+}
+
+function updateMemberOrderUiState() {
+  const canReorder = canReorderMembers();
+  const hasRows = (state.memberRows || []).length > 1;
+  const dirty = hasUnsavedChanges('memberOrder');
+  if (els.saveMemberOrderButton) els.saveMemberOrderButton.disabled = !dirty || !canReorder || !hasRows;
+  if (els.resetMemberOrderButton) els.resetMemberOrderButton.disabled = !dirty;
+  if (!els.memberOrderStatus) return;
+  if (!hasRows) {
+    els.memberOrderStatus.textContent = '部員が1件以下のため並び替えは不要です。';
+    return;
+  }
+  if (!canReorder) {
+    els.memberOrderStatus.textContent = '検索中は並び替えできません。検索条件をクリアするとドラッグできます。';
+    return;
+  }
+  if (dirty) {
+    els.memberOrderStatus.textContent = '並び順を変更しました。「並び順を保存」でスプレッドシートへ反映できます。';
+    return;
+  }
+  els.memberOrderStatus.textContent = 'ドラッグ＆ドロップで並び替えできます。保存するとスプレッドシートの順番も更新されます。';
+}
+
 function renderMemberTable() {
-  const rows = state.memberRows || [];
+  const rows = getFilteredMemberRows();
+  const reorderEnabled = canReorderMembers() && rows.length > 1;
   els.memberCountLabel.textContent = `${rows.length}件`;
   if (!rows.length) {
-    els.memberTableBody.innerHTML = '<tr><td class="empty-cell">該当する部員がいません。</td></tr>';
+    els.memberTableBody.innerHTML = '<tr><td colspan="2" class="empty-cell">該当する部員がいません。</td></tr>';
+    updateMemberOrderUiState();
     return;
   }
   const selectedName = state.selectedMember ? state.selectedMember.name : '';
   els.memberTableBody.innerHTML = rows.map(function(row) {
     const name = row.name || '';
-    const selectedClass = name === selectedName ? ' class="selected-row"' : '';
-    return `<tr${selectedClass}><td><button type="button" class="table-row-button" data-member-name="${escapeHtml(name)}">${escapeHtml(name)}</button></td></tr>`;
+    const selectedClass = name === selectedName ? ' selected-row' : '';
+    const rowClass = reorderEnabled ? 'member-draggable-row' : '';
+    const handleClass = reorderEnabled ? 'member-drag-handle' : 'member-drag-handle disabled';
+    const handleText = reorderEnabled ? '↕' : '—';
+    return `
+      <tr class="${selectedClass} ${rowClass}" data-member-row="1" data-member-name="${escapeHtml(name)}" ${reorderEnabled ? 'draggable="true"' : ''}>
+        <td class="member-sort-cell"><span class="${handleClass}" title="ドラッグして並び替え">${handleText}</span></td>
+        <td><button type="button" class="table-row-button" data-member-name="${escapeHtml(name)}">${escapeHtml(name)}</button></td>
+      </tr>
+    `;
   }).join('');
   els.memberTableBody.querySelectorAll('[data-member-name]').forEach(function(button) {
     button.addEventListener('click', function() {
-      const member = rows.find(function(row) { return row.name === button.dataset.memberName; });
+      const member = state.memberRows.find(function(row) { return row.name === button.dataset.memberName; });
       if (member) renderMemberDetail(member);
     });
   });
+  bindMemberRowDragEvents(reorderEnabled);
+  updateMemberOrderUiState();
+}
+
+function bindMemberRowDragEvents(enabled) {
+  const rows = Array.from(els.memberTableBody.querySelectorAll('[data-member-row]'));
+  if (!enabled) return;
+  rows.forEach(function(row) {
+    row.addEventListener('dragstart', function(event) {
+      row.classList.add('dragging');
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('text/plain', row.dataset.memberName || '');
+    });
+    row.addEventListener('dragend', function() {
+      row.classList.remove('dragging');
+      rows.forEach(function(item) {
+        item.classList.remove('drag-over-top');
+        item.classList.remove('drag-over-bottom');
+      });
+    });
+    row.addEventListener('dragover', function(event) {
+      event.preventDefault();
+      const rect = row.getBoundingClientRect();
+      const insertAfter = event.clientY >= rect.top + rect.height / 2;
+      row.classList.toggle('drag-over-top', !insertAfter);
+      row.classList.toggle('drag-over-bottom', insertAfter);
+      event.dataTransfer.dropEffect = 'move';
+    });
+    row.addEventListener('dragleave', function() {
+      row.classList.remove('drag-over-top');
+      row.classList.remove('drag-over-bottom');
+    });
+    row.addEventListener('drop', function(event) {
+      event.preventDefault();
+      row.classList.remove('drag-over-top');
+      row.classList.remove('drag-over-bottom');
+      const sourceName = event.dataTransfer.getData('text/plain');
+      const targetName = row.dataset.memberName || '';
+      if (!sourceName || !targetName || sourceName === targetName) return;
+      const rect = row.getBoundingClientRect();
+      const insertAfter = event.clientY >= rect.top + rect.height / 2;
+      moveMemberRow(sourceName, targetName, insertAfter);
+    });
+  });
+}
+
+function moveMemberRow(sourceName, targetName, insertAfter) {
+  const rows = (state.memberRows || []).slice();
+  const sourceIndex = rows.findIndex(function(row) { return row.name === sourceName; });
+  const targetIndex = rows.findIndex(function(row) { return row.name === targetName; });
+  if (sourceIndex < 0 || targetIndex < 0 || sourceIndex === targetIndex) return;
+  const moved = rows.splice(sourceIndex, 1)[0];
+  const baseIndex = rows.findIndex(function(row) { return row.name === targetName; });
+  const nextIndex = insertAfter ? baseIndex + 1 : baseIndex;
+  rows.splice(nextIndex, 0, moved);
+  state.memberRows = rows.map(function(row, index) {
+    return Object.assign({}, row, { __sheetOrder: index + 1 });
+  });
+  updateUnsavedContext('memberOrder', getMemberOrderSnapshot());
+  renderMemberTable();
+}
+
+async function reloadMemberMaster() {
+  if (hasUnsavedChanges('memberOrder') && !window.confirm(UNSAVED_CHANGES_MESSAGE)) return;
+  await loadUsers();
+  await loadMemberMaster({ force: true });
+}
+
+async function saveMemberOrder() {
+  if (!state.currentUser) return showToast('利用者を選択してください', 'error');
+  if (!canReorderMembers()) return showToast('検索中は並び順を保存できません。検索条件をクリアしてください', 'error');
+  if (!hasUnsavedChanges('memberOrder')) return showToast('保存が必要な並び替えはありません', 'success');
+  showLoading('部員の並び順を保存しています...');
+  try {
+    await apiPost('member/reorderFromAccounting', {
+      currentUser: state.currentUser,
+      names: (state.memberRows || []).map(function(row) { return row.name || ''; }).filter(Boolean)
+    });
+    clearUnsavedContext('memberOrder');
+    await loadUsers();
+    await loadMemberMaster({ force: true });
+    showToast('部員の並び順を保存しました', 'success');
+  } catch (error) {
+    showToast(error.message, 'error');
+  } finally {
+    hideLoading();
+  }
+}
+
+function resetMemberOrder() {
+  if (!hasUnsavedChanges('memberOrder')) {
+    showToast('元に戻す並び替えはありません', 'success');
+    return;
+  }
+  state.memberRows = clonePlain(state.memberOrderInitialRows) || [];
+  clearUnsavedContext('memberOrder');
+  renderMemberTable();
+  setUnsavedBaseline('memberOrder', getMemberOrderSnapshot());
+  if (state.selectedMember) {
+    const matched = state.memberRows.find(function(row) { return row.name === state.selectedMember.name; });
+    matched ? renderMemberDetail(matched) : clearMemberDetail();
+  }
+  showToast('部員一覧の並び順を元に戻しました', 'success');
 }
 
 function clearMemberDetail() {
@@ -664,17 +1103,27 @@ function renderMemberDetail(member) {
 }
 
 function openMemberCreateModal() {
-  state.memberForm = { mode: 'create', originalName: '' };
+  if (hasUnsavedChanges('memberOrder')) {
+    showToast('部員の並び順変更を先に保存するか、元に戻してください', 'error');
+    return;
+  }
+  state.memberForm = { mode: 'create', originalName: '', initialMember: null };
   els.memberFormModalTitle.textContent = '部員登録';
   els.memberFormName.value = '';
   openModal('memberFormModal');
+  setUnsavedBaseline('memberForm', getMemberFormSnapshot());
 }
 
 function openMemberEditModal(member) {
-  state.memberForm = { mode: 'edit', originalName: member.name || '' };
+  if (hasUnsavedChanges('memberOrder')) {
+    showToast('部員の並び順変更を先に保存するか、元に戻してください', 'error');
+    return;
+  }
+  state.memberForm = { mode: 'edit', originalName: member.name || '', initialMember: clonePlain(member) || null };
   els.memberFormModalTitle.textContent = `部員編集：${member.name || ''}`;
   els.memberFormName.value = member.name || '';
   openModal('memberFormModal');
+  setUnsavedBaseline('memberForm', getMemberFormSnapshot());
 }
 
 async function saveMember() {
@@ -699,7 +1148,8 @@ async function saveMember() {
       });
       showToast('部員を登録しました', 'success');
     }
-    closeModal('memberFormModal');
+    clearUnsavedContext('memberForm');
+    closeModal('memberFormModal', { force: true });
     await loadUsers();
     await loadMemberMaster();
   } catch (error) {
@@ -710,6 +1160,10 @@ async function saveMember() {
 }
 
 async function deleteSelectedMember() {
+  if (hasUnsavedChanges('memberOrder')) {
+    showToast('部員の並び順変更を先に保存するか、元に戻してください', 'error');
+    return;
+  }
   if (!state.selectedMember) return;
   const name = state.selectedMember.name || '';
   if (state.currentUser && state.currentUser.name === name) {
@@ -880,7 +1334,7 @@ function renderSubjectDetail(subject) {
 }
 
 function openSubjectCreateModal() {
-  state.subjectForm = { mode: 'create', subjectCode: '' };
+  state.subjectForm = { mode: 'create', subjectCode: '', initialSubject: null };
   els.subjectFormModalTitle.textContent = '科目登録';
   els.subjectFormCode.readOnly = false;
   els.subjectCodeReadonlyRow.classList.remove('readonly-field');
@@ -892,10 +1346,11 @@ function openSubjectCreateModal() {
   els.subjectFormNote.value = '';
   els.subjectFormEnabled.checked = true;
   openModal('subjectFormModal');
+  setUnsavedBaseline('subjectForm', getSubjectFormSnapshot());
 }
 
 function openSubjectEditModal(subject) {
-  state.subjectForm = { mode: 'edit', subjectCode: subject['科目コード'] || '' };
+  state.subjectForm = { mode: 'edit', subjectCode: subject['科目コード'] || '', initialSubject: clonePlain(subject) || null };
   els.subjectFormModalTitle.textContent = `科目編集：${subject['科目コード'] || ''}`;
   els.subjectFormCode.readOnly = true;
   els.subjectCodeReadonlyRow.classList.add('readonly-field');
@@ -907,6 +1362,7 @@ function openSubjectEditModal(subject) {
   els.subjectFormNote.value = subject['備考'] || '';
   els.subjectFormEnabled.checked = String(subject['使用可否']) !== 'false';
   openModal('subjectFormModal');
+  setUnsavedBaseline('subjectForm', getSubjectFormSnapshot());
 }
 
 async function saveSubject() {
@@ -939,7 +1395,8 @@ async function saveSubject() {
       });
       showToast('科目を登録しました', 'success');
     }
-    closeModal('subjectFormModal');
+    clearUnsavedContext('subjectForm');
+    closeModal('subjectFormModal', { force: true });
     await loadSubjects();
     await loadSubjectMaster();
   } catch (error) {
@@ -996,22 +1453,35 @@ async function loadHomeSummary() {
 
 async function loadExpenseList() {
   if (!state.currentUser) return showUserSelectScreen();
+  const select = els.expenseFiscalYear;
+  const fiscalYear = Number(state.currentFiscalYear || (select && select.value) || getCurrentFiscalYear_());
+  if (!Number.isInteger(fiscalYear) || fiscalYear < 1) {
+    showToast('年度を選択してください', 'error');
+    return;
+  }
+  applyFiscalYearUi_();
+  const requestId = (state.expenseListRequestId || 0) + 1;
+  state.expenseListRequestId = requestId;
+  state.expenseRows = [];
+  renderExpenseTable();
+  clearExpenseDetail();
   showLoading('支出伝票一覧を読み込んでいます...');
   try {
     const result = await apiGet('accounting/listExpenseVouchers', {
-      fiscalYear: els.expenseFiscalYear.value,
-      keyword: els.expenseKeyword.value
+      fiscalYear: String(fiscalYear), keyword: els.expenseKeyword.value
     });
+    if (state.expenseListRequestId !== requestId || Number(state.currentFiscalYear) !== fiscalYear) return;
     state.expenseRows = result.vouchers || [];
+    if (select) select.dataset.loadedValue = String(fiscalYear);
     renderExpenseTable();
     clearExpenseDetail();
   } catch (error) {
+    if (state.expenseListRequestId !== requestId || Number(state.currentFiscalYear) !== fiscalYear) return;
     state.expenseRows = [];
     renderExpenseTable();
-    clearExpenseDetail();
     showToast(error.message, 'error');
   } finally {
-    hideLoading();
+    if (state.expenseListRequestId === requestId) hideLoading();
   }
 }
 
@@ -1102,6 +1572,7 @@ function openExpenseEditForm(voucher, evidence) {
 
 function prepareExpenseForm(mode, options) {
   const source = options || {};
+  state.expenseForm.initialSource = clonePlain(source || {});
   state.expenseForm.mode = mode;
   state.expenseForm.voucherNo = '';
   state.expenseForm.existingEvidence = null;
@@ -1126,6 +1597,7 @@ function prepareExpenseForm(mode, options) {
     els.formNote.value = voucher['備考'] || '';
     els.removeEvidenceRow.classList.remove('hidden');
     renderExpenseFormEvidenceInfo();
+    setUnsavedBaseline('expenseForm', getExpenseFormSnapshot());
     return;
   }
 
@@ -1143,6 +1615,7 @@ function prepareExpenseForm(mode, options) {
   els.formNote.value = travel ? `旅費申請 ${travel.controlNo || ''} から転記` : '';
   els.removeEvidenceRow.classList.add('hidden');
   renderExpenseFormEvidenceInfo();
+  setUnsavedBaseline('expenseForm', getExpenseFormSnapshot());
 }
 
 function renderExpenseFormEvidenceInfo() {
@@ -1171,8 +1644,8 @@ function buildExpenseDataFromForm() {
     summary: summary,
     note: els.formNote.value.trim(),
     payee: payee,
-    paymentStatus: '支払済',
-    paymentDate: expenseDate,
+    paymentStatus: '',
+    paymentDate: '',
     relatedTravelControlNo: els.formRelatedTravelControlNo.value.trim()
   };
 }
@@ -1186,6 +1659,7 @@ async function saveExpense(openListAfterSave) {
     if (state.expenseForm.mode === 'edit') payload.voucherNo = state.expenseForm.voucherNo;
     await applyEvidencePayloadForSave(payload, state.expenseForm, els.removeEvidenceCheckbox.checked);
     const result = await apiPost(state.expenseForm.mode === 'edit' ? 'accounting/updateExpenseVoucher' : 'accounting/createExpenseVoucher', payload);
+    clearUnsavedContext('expenseForm');
     const savedVoucherNo = result.voucherNo || payload.voucherNo;
     showToast(state.expenseForm.mode === 'edit' ? '支出伝票を更新しました' : '支出伝票を登録しました', 'success');
     await loadHomeSummary();
@@ -1233,22 +1707,35 @@ async function deleteSelectedExpense() {
 
 async function loadIncomeList() {
   if (!state.currentUser) return showUserSelectScreen();
+  const select = els.incomeFiscalYear;
+  const fiscalYear = Number(state.currentFiscalYear || (select && select.value) || getCurrentFiscalYear_());
+  if (!Number.isInteger(fiscalYear) || fiscalYear < 1) {
+    showToast('年度を選択してください', 'error');
+    return;
+  }
+  applyFiscalYearUi_();
+  const requestId = (state.incomeListRequestId || 0) + 1;
+  state.incomeListRequestId = requestId;
+  state.incomeRows = [];
+  renderIncomeTable();
+  clearIncomeDetail();
   showLoading('収入伝票一覧を読み込んでいます...');
   try {
     const result = await apiGet('accounting/listIncomeVouchers', {
-      fiscalYear: els.incomeFiscalYear.value,
-      keyword: els.incomeKeyword.value
+      fiscalYear: String(fiscalYear), keyword: els.incomeKeyword.value
     });
+    if (state.incomeListRequestId !== requestId || Number(state.currentFiscalYear) !== fiscalYear) return;
     state.incomeRows = result.vouchers || [];
+    if (select) select.dataset.loadedValue = String(fiscalYear);
     renderIncomeTable();
     clearIncomeDetail();
   } catch (error) {
+    if (state.incomeListRequestId !== requestId || Number(state.currentFiscalYear) !== fiscalYear) return;
     state.incomeRows = [];
     renderIncomeTable();
-    clearIncomeDetail();
     showToast(error.message, 'error');
   } finally {
-    hideLoading();
+    if (state.incomeListRequestId === requestId) hideLoading();
   }
 }
 
@@ -1338,6 +1825,7 @@ function openIncomeEditForm(voucher, evidence) {
 
 function prepareIncomeForm(mode, options) {
   const source = options || {};
+  state.incomeForm.initialSource = clonePlain(source || {});
   state.incomeForm.mode = mode;
   state.incomeForm.voucherNo = '';
   state.incomeForm.existingEvidence = null;
@@ -1360,6 +1848,7 @@ function prepareIncomeForm(mode, options) {
     els.incomeFormNote.value = voucher['備考'] || '';
     els.incomeRemoveEvidenceRow.classList.remove('hidden');
     renderIncomeFormEvidenceInfo();
+    setUnsavedBaseline('incomeForm', getIncomeFormSnapshot());
     return;
   }
 
@@ -1374,6 +1863,7 @@ function prepareIncomeForm(mode, options) {
   els.incomeFormNote.value = '';
   els.incomeRemoveEvidenceRow.classList.add('hidden');
   renderIncomeFormEvidenceInfo();
+  setUnsavedBaseline('incomeForm', getIncomeFormSnapshot());
 }
 
 function renderIncomeFormEvidenceInfo() {
@@ -1391,7 +1881,7 @@ function buildIncomeDataFromForm() {
   if (!subjectName) throw new Error('科目を選択してください');
   const incomeDate = requireValue(els.incomeFormDate.value, '収入日を入力してください');
   const summary = requireValue(els.incomeFormSummary.value, '摘要を入力してください').trim();
-  const payer = requireValue(els.incomeFormPayer.value, '入金元を入力してください').trim();
+  const payer = (els.incomeFormPayer.value || '').trim();
   const amount = requirePositiveNumber(els.incomeFormAmount.value, '収入金額を入力してください');
   return {
     fiscalYear: Number(requireValue(els.incomeFormFiscalYear.value, '年度を選択してください')),
@@ -1402,8 +1892,8 @@ function buildIncomeDataFromForm() {
     summary: summary,
     note: els.incomeFormNote.value.trim(),
     payer: payer,
-    paymentStatus: '入金済',
-    paymentDate: incomeDate
+    paymentStatus: '',
+    paymentDate: ''
   };
 }
 
@@ -1416,6 +1906,7 @@ async function saveIncome(openListAfterSave) {
     if (state.incomeForm.mode === 'edit') payload.voucherNo = state.incomeForm.voucherNo;
     await applyEvidencePayloadForSave(payload, state.incomeForm, els.incomeRemoveEvidenceCheckbox.checked);
     const result = await apiPost(state.incomeForm.mode === 'edit' ? 'accounting/updateIncomeVoucher' : 'accounting/createIncomeVoucher', payload);
+    clearUnsavedContext('incomeForm');
     const savedVoucherNo = result.voucherNo || payload.voucherNo;
     showToast(state.incomeForm.mode === 'edit' ? '収入伝票を更新しました' : '収入伝票を登録しました', 'success');
     await loadHomeSummary();
@@ -1515,6 +2006,7 @@ function renderTravelTransferTable() {
 }
 
 async function applyTravelTransfer(controlNo) {
+  if (hasUnsavedChanges('expenseForm') && !window.confirm(UNSAVED_CHANGES_MESSAGE)) return;
   showLoading('旅費申請の内容を取り込んでいます...');
   try {
     const duplicate = await apiGet('accounting/checkTravelTransferDuplicate', { controlNo: controlNo });
@@ -1626,81 +2118,206 @@ async function applyEvidencePayloadForSave(payload, formState, removeChecked) {
 }
 
 
-async function loadBudgetPage() {
+function clearBudgetPdfResult() {
+  if (state.budgetPdfBlobUrl) {
+    URL.revokeObjectURL(state.budgetPdfBlobUrl);
+    state.budgetPdfBlobUrl = '';
+  }
+  if (!els.budgetPdfResult) return;
+  els.budgetPdfResult.classList.add('hidden');
+  els.budgetPdfResult.innerHTML = '';
+}
+
+function createBlobUrlFromBase64(base64, mimeType) {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return URL.createObjectURL(new Blob([bytes], { type: mimeType || 'application/pdf' }));
+}
+
+function triggerFileDownload(blobUrl, fileName) {
+  const link = document.createElement('a');
+  link.href = blobUrl;
+  link.download = fileName || 'budget.pdf';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
+function renderBudgetPdfResult(result) {
+  if (!els.budgetPdfResult) return;
+  clearBudgetPdfResult();
+  state.budgetPdfBlobUrl = createBlobUrlFromBase64(result.pdfBase64, result.mimeType);
+  els.budgetPdfResult.classList.remove('hidden');
+  els.budgetPdfResult.innerHTML = `
+    <div class="budget-pdf-result-title">予算書PDFを生成しました</div>
+    <div class="budget-pdf-result-meta">ファイル名: ${escapeHtml(result.fileName || '')}${result.createdAt ? ` / 生成日時: ${escapeHtml(result.createdAt)}` : ''}</div>
+    <div class="budget-pdf-result-links">
+      <a href="${escapeAttribute(state.budgetPdfBlobUrl)}" target="_blank" rel="noopener noreferrer">PDFを開く</a>
+      <a href="${escapeAttribute(state.budgetPdfBlobUrl)}" download="${escapeAttribute(result.fileName || 'budget.pdf')}">PDFをダウンロード</a>
+    </div>
+    <div class="budget-pdf-result-note">PDFは一時生成です。画面を閉じるか再読み込みするとリンクは無効になります。</div>
+  `;
+  triggerFileDownload(state.budgetPdfBlobUrl, result.fileName || 'budget.pdf');
+}
+
+async function generateBudgetPdf() {
+  if (!state.currentUser) return showToast('利用者を選択してください', 'error');
+  const fiscalYear = requireValue(els.budgetFiscalYear.value, '年度を選択してください');
+  clearBudgetPdfResult();
+  if (!window.confirm(`${fiscalYear}年度の予算書PDFを生成しますか？`)) return;
+  showLoading('予算書PDFを生成しています...');
+  try {
+    const result = await apiPost('accounting/generateBudgetPdf', {
+      currentUser: state.currentUser,
+      fiscalYear: Number(fiscalYear)
+    });
+    renderBudgetPdfResult(result);
+    showToast('予算書PDFを生成しました', 'success');
+  } catch (error) {
+    showToast(error.message, 'error');
+  } finally {
+    hideLoading();
+  }
+}
+
+
+async function loadBudgetPage(options) {
+  const opts = options || {};
   if (!state.currentUser) return showUserSelectScreen();
+  if (!opts.force && getCurrentPageName() === 'budget' && hasUnsavedChanges('budget')) {
+    if (!window.confirm(UNSAVED_CHANGES_MESSAGE)) return;
+    clearUnsavedContext('budget');
+  }
+  clearBudgetPdfResult();
+  if (els.budgetTypeFilter) els.budgetTypeFilter.value = '';
   showLoading('予算書を読み込んでいます...');
   try {
-    const fiscalYear = requireValue(els.budgetFiscalYear.value, '年度を選択してください');
-    const [expenseSubjectsResult, incomeSubjectsResult, budgetResult, settlementResult] = await Promise.all([
+    const fiscalYear = Number(requireValue(els.budgetFiscalYear.value, '年度を選択してください'));
+    const previousFiscalYear = fiscalYear - 1;
+    const [expenseSubjectsResult, incomeSubjectsResult, currentBudgetResult, previousBudgetResult, currentExpenseResult, currentIncomeResult, previousExpenseResult, previousIncomeResult] = await Promise.all([
       apiGet('accounting/listSubjects', { type: '支出' }),
       apiGet('accounting/listSubjects', { type: '収入' }),
       apiGet('accounting/listBudgetRows', { fiscalYear: fiscalYear }),
-      apiGet('accounting/buildSettlementSummary', { fiscalYear: fiscalYear })
+      apiGet('accounting/listBudgetRows', { fiscalYear: previousFiscalYear }),
+      apiGet('accounting/listExpenseVouchers', { fiscalYear: fiscalYear }),
+      apiGet('accounting/listIncomeVouchers', { fiscalYear: fiscalYear }),
+      apiGet('accounting/listExpenseVouchers', { fiscalYear: previousFiscalYear }),
+      apiGet('accounting/listIncomeVouchers', { fiscalYear: previousFiscalYear })
     ]);
 
-    const budgetRows = budgetResult.rows || [];
-    const settlementRows = settlementResult.rows || [];
     const subjectSeedRows = [];
     (expenseSubjectsResult.subjects || []).forEach(function(row) { subjectSeedRows.push(row); });
     (incomeSubjectsResult.subjects || []).forEach(function(row) { subjectSeedRows.push(row); });
 
+    const currentBudgetRows = currentBudgetResult.rows || [];
+    const previousBudgetRows = previousBudgetResult.rows || [];
+    const currentExpenses = currentExpenseResult.vouchers || [];
+    const currentIncomes = currentIncomeResult.vouchers || [];
+    const previousExpenses = previousExpenseResult.vouchers || [];
+    const previousIncomes = previousIncomeResult.vouchers || [];
+
+    const currentActualMap = {};
+    currentExpenses.forEach(function(row) {
+      const key = ['支出', row['科目コード'] || ''].join('|');
+      currentActualMap[key] = Number(currentActualMap[key] || 0) + Number(row['支出金額'] || 0);
+    });
+    currentIncomes.forEach(function(row) {
+      const key = ['収入', row['科目コード'] || ''].join('|');
+      currentActualMap[key] = Number(currentActualMap[key] || 0) + Number(row['収入金額'] || 0);
+    });
+
+    const previousBudgetMap = {};
+    previousBudgetRows.forEach(function(row) {
+      const key = [row['収支区分'] || '', row['科目コード'] || ''].join('|');
+      const initialBudget = Number(row['当初予算額'] || 0);
+      const revisedBudget = Number(row['補正予算額'] || 0);
+      const budgetTotal = Number(row['予算合計額'] || 0);
+      const mergedBudget = initialBudget + revisedBudget;
+      previousBudgetMap[key] = mergedBudget || budgetTotal || 0;
+    });
+
+    const previousSettlementMap = {};
+    previousExpenses.forEach(function(row) {
+      const key = ['支出', row['科目コード'] || ''].join('|');
+      previousSettlementMap[key] = Number(previousSettlementMap[key] || 0) + Number(row['支出金額'] || 0);
+    });
+    previousIncomes.forEach(function(row) {
+      const key = ['収入', row['科目コード'] || ''].join('|');
+      previousSettlementMap[key] = Number(previousSettlementMap[key] || 0) + Number(row['収入金額'] || 0);
+    });
+
     const rowMap = {};
     subjectSeedRows.forEach(function(row) {
-      const key = [row['収支区分'], row['科目コード']].join('|');
+      const key = [row['収支区分'] || '', row['科目コード'] || ''].join('|');
       rowMap[key] = {
-        fiscalYear: Number(fiscalYear),
+        fiscalYear: fiscalYear,
         type: row['収支区分'] || '',
         subjectCode: row['科目コード'] || '',
         subjectName: row['科目名'] || '',
         initialBudget: 0,
         revisedBudget: 0,
-        budgetTotal: 0,
-        actualAmount: 0,
-        diffAmount: 0,
-        note: row['備考'] || '',
+        actualAmount: Number(currentActualMap[key] || 0),
+        previousBudgetAmount: Number(previousBudgetMap[key] || 0),
+        previousSettlementAmount: Number(previousSettlementMap[key] || 0),
+        note: '',
         enabled: String(row['使用可否']) !== 'false',
         createdAt: row['登録日時'] || '',
         updatedAt: row['更新日時'] || ''
       };
     });
 
-    budgetRows.forEach(function(row) {
-      const key = [row['収支区分'], row['科目コード']].join('|');
-      rowMap[key] = Object.assign(rowMap[key] || {}, {
-        fiscalYear: Number(fiscalYear),
-        type: row['収支区分'] || (rowMap[key] && rowMap[key].type) || '',
-        subjectCode: row['科目コード'] || (rowMap[key] && rowMap[key].subjectCode) || '',
-        subjectName: row['科目名'] || (rowMap[key] && rowMap[key].subjectName) || '',
-        initialBudget: Number(row['当初予算額'] || 0),
-        revisedBudget: Number(row['補正予算額'] || 0),
-        budgetTotal: Number(row['予算合計額'] || 0),
-        actualAmount: Number(row['実績額'] || 0),
-        diffAmount: Number(row['差額'] || 0),
+    currentBudgetRows.forEach(function(row) {
+      const key = [row['収支区分'] || '', row['科目コード'] || ''].join('|');
+      const current = rowMap[key] || {};
+      rowMap[key] = Object.assign(current, {
+        fiscalYear: fiscalYear,
+        type: row['収支区分'] || current.type || '',
+        subjectCode: row['科目コード'] || current.subjectCode || '',
+        subjectName: row['科目名'] || current.subjectName || '',
+        initialBudget: Number(row['当初予算額'] || row['予算合計額'] || 0),
+        revisedBudget: 0,
+        actualAmount: Number(currentActualMap[key] || row['実績額'] || 0),
+        previousBudgetAmount: Number(previousBudgetMap[key] || 0),
+        previousSettlementAmount: Number(previousSettlementMap[key] || 0),
         note: row['備考'] || '',
-        createdAt: row['登録日時'] || '',
-        updatedAt: row['更新日時'] || ''
+        createdAt: row['登録日時'] || current.createdAt || '',
+        updatedAt: row['更新日時'] || current.updatedAt || ''
       });
     });
 
-    settlementRows.forEach(function(row) {
-      const key = [row.type, row.subjectCode].join('|');
-      const current = rowMap[key] || {
-        fiscalYear: Number(fiscalYear),
-        type: row.type || '',
-        subjectCode: row.subjectCode || '',
-        subjectName: row.subjectName || '',
+    Object.keys(currentActualMap).forEach(function(key) {
+      if (rowMap[key]) return;
+      const parts = key.split('|');
+      rowMap[key] = {
+        fiscalYear: fiscalYear,
+        type: parts[0] || '',
+        subjectCode: parts[1] || '',
+        subjectName: '',
         initialBudget: 0,
         revisedBudget: 0,
-        budgetTotal: 0,
-        actualAmount: 0,
-        diffAmount: 0,
+        actualAmount: Number(currentActualMap[key] || 0),
+        previousBudgetAmount: Number(previousBudgetMap[key] || 0),
+        previousSettlementAmount: Number(previousSettlementMap[key] || 0),
         note: ''
       };
-      current.actualAmount = Number(row.actualAmount || 0);
-      current.budgetTotal = Number(current.initialBudget || 0) + Number(current.revisedBudget || 0);
-      current.diffAmount = current.budgetTotal - current.actualAmount;
-      if (!current.subjectName) current.subjectName = row.subjectName || '';
-      rowMap[key] = current;
+    });
+
+    Object.keys(previousBudgetMap).concat(Object.keys(previousSettlementMap)).forEach(function(key) {
+      if (rowMap[key]) return;
+      const parts = key.split('|');
+      rowMap[key] = {
+        fiscalYear: fiscalYear,
+        type: parts[0] || '',
+        subjectCode: parts[1] || '',
+        subjectName: '',
+        initialBudget: 0,
+        revisedBudget: 0,
+        actualAmount: Number(currentActualMap[key] || 0),
+        previousBudgetAmount: Number(previousBudgetMap[key] || 0),
+        previousSettlementAmount: Number(previousSettlementMap[key] || 0),
+        note: ''
+      };
     });
 
     state.budgetRows = Object.values(rowMap).filter(function(row) {
@@ -1711,9 +2328,22 @@ async function loadBudgetPage() {
       return String(a.subjectCode || '').localeCompare(String(b.subjectCode || ''), 'ja');
     });
 
+    const previousIncomeTotal = previousIncomes.reduce(function(sum, row) { return sum + Number(row['収入金額'] || 0); }, 0);
+    const previousExpenseTotal = previousExpenses.reduce(function(sum, row) { return sum + Number(row['支出金額'] || 0); }, 0);
+    state.budgetPreviousSummary = {
+      incomeTotal: previousIncomeTotal,
+      expenseTotal: previousExpenseTotal,
+      balance: previousIncomeTotal - previousExpenseTotal
+    };
+
+    els.budgetFiscalYear.dataset.loadedValue = String(fiscalYear);
+    state.budgetInitialRows = clonePlain(state.budgetRows) || [];
+    state.budgetInitialSummary = clonePlain(state.budgetPreviousSummary) || { incomeTotal: 0, expenseTotal: 0, balance: 0 };
     renderBudgetTable();
+    setUnsavedBaseline('budget', getBudgetSnapshot());
   } catch (error) {
     state.budgetRows = [];
+    state.budgetPreviousSummary = { incomeTotal: 0, expenseTotal: 0, balance: 0 };
     renderBudgetTable();
     showToast(error.message, 'error');
   } finally {
@@ -1732,14 +2362,11 @@ function renderBudgetTable() {
   const rows = getFilteredBudgetRows();
   els.budgetCountLabel.textContent = `${rows.length}件`;
   if (!rows.length) {
-    els.budgetTableBody.innerHTML = '<tr><td colspan="9" class="empty-cell">該当する予算データがありません。</td></tr>';
-    updateBudgetSummary([]);
+    els.budgetTableBody.innerHTML = '<tr><td colspan="7" class="empty-cell">該当する予算データがありません。</td></tr>';
+    updateBudgetSummary();
     return;
   }
   els.budgetTableBody.innerHTML = rows.map(function(row, index) {
-    const budgetTotal = Number(row.initialBudget || 0) + Number(row.revisedBudget || 0);
-    const diff = budgetTotal - Number(row.actualAmount || 0);
-    const diffClass = diff < 0 ? 'minus' : 'plus';
     const typeChipClass = row.type === '収入' ? 'income' : 'expense';
     return `
       <tr data-budget-key="${escapeHtml([row.type, row.subjectCode].join('|'))}">
@@ -1747,10 +2374,8 @@ function renderBudgetTable() {
         <td>${escapeHtml(row.subjectCode || '')}</td>
         <td>${escapeHtml(row.subjectName || '')}</td>
         <td><input class="budget-input text-right" type="number" min="0" step="1" data-budget-field="initialBudget" data-budget-index="${index}" value="${escapeAttribute(String(Number(row.initialBudget || 0)))}" /></td>
-        <td><input class="budget-input text-right" type="number" min="0" step="1" data-budget-field="revisedBudget" data-budget-index="${index}" value="${escapeAttribute(String(Number(row.revisedBudget || 0)))}" /></td>
-        <td class="text-right budget-total-cell" data-budget-total="${index}">${escapeHtml(formatNumber(budgetTotal))}</td>
-        <td class="text-right">${escapeHtml(formatNumber(row.actualAmount || 0))}</td>
-        <td class="text-right budget-diff-cell ${diffClass}" data-budget-diff="${index}">${escapeHtml(formatNumber(diff))}</td>
+        <td class="text-right">${escapeHtml(formatNumber(row.previousBudgetAmount || 0))}</td>
+        <td class="text-right">${escapeHtml(formatNumber(row.previousSettlementAmount || 0))}</td>
         <td><input class="budget-note-input" type="text" data-budget-field="note" data-budget-index="${index}" value="${escapeAttribute(row.note || '')}" /></td>
       </tr>
     `;
@@ -1766,51 +2391,30 @@ function renderBudgetTable() {
         target.note = input.value;
       } else {
         target[field] = Number(input.value || 0);
-        updateBudgetRowVisual(index, target, rows);
       }
-      updateBudgetSummary(rows);
+      updateUnsavedContext('budget', getBudgetSnapshot());
     });
   });
-  updateBudgetSummary(rows);
+  updateBudgetSummary();
 }
 
-function updateBudgetRowVisual(index, row, rows) {
-  const budgetTotal = Number(row.initialBudget || 0) + Number(row.revisedBudget || 0);
-  const diff = budgetTotal - Number(row.actualAmount || 0);
-  row.budgetTotal = budgetTotal;
-  row.diffAmount = diff;
-  const totalEl = els.budgetTableBody.querySelector(`[data-budget-total="${index}"]`);
-  const diffEl = els.budgetTableBody.querySelector(`[data-budget-diff="${index}"]`);
-  if (totalEl) totalEl.textContent = formatNumber(budgetTotal);
-  if (diffEl) {
-    diffEl.textContent = formatNumber(diff);
-    diffEl.classList.toggle('plus', diff >= 0);
-    diffEl.classList.toggle('minus', diff < 0);
-  }
-}
-
-function updateBudgetSummary(rows) {
-  const targets = rows || [];
-  const budgetTotal = targets.reduce(function(sum, row) { return sum + Number(row.initialBudget || 0) + Number(row.revisedBudget || 0); }, 0);
-  const actualTotal = targets.reduce(function(sum, row) { return sum + Number(row.actualAmount || 0); }, 0);
-  const diffTotal = budgetTotal - actualTotal;
-  els.budgetTotalAmount.textContent = formatCurrency(budgetTotal);
-  els.budgetActualAmount.textContent = formatCurrency(actualTotal);
-  els.budgetDiffAmount.textContent = formatCurrency(diffTotal);
+function updateBudgetSummary() {
+  const summary = state.budgetPreviousSummary || { incomeTotal: 0, expenseTotal: 0, balance: 0 };
+  els.budgetTotalAmount.textContent = formatCurrency(summary.incomeTotal || 0);
+  els.budgetActualAmount.textContent = formatCurrency(summary.expenseTotal || 0);
+  els.budgetDiffAmount.textContent = formatCurrency(summary.balance || 0);
 }
 
 async function saveBudgetRows() {
   if (!state.currentUser) return showToast('利用者を選択してください', 'error');
   const fiscalYear = requireValue(els.budgetFiscalYear.value, '年度を選択してください');
-  const rows = getFilteredBudgetRows().map(function(row) {
-    const initialBudget = Number(row.initialBudget || 0);
-    const revisedBudget = Number(row.revisedBudget || 0);
+  const rows = (state.budgetRows || []).map(function(row) {
     return {
       type: row.type,
       subjectCode: row.subjectCode,
       subjectName: row.subjectName,
-      initialBudget: initialBudget,
-      revisedBudget: revisedBudget,
+      initialBudget: Number(row.initialBudget || 0),
+      revisedBudget: 0,
       actualAmount: Number(row.actualAmount || 0),
       note: row.note || ''
     };
@@ -1822,6 +2426,7 @@ async function saveBudgetRows() {
       fiscalYear: Number(fiscalYear),
       rows: rows
     });
+    clearUnsavedContext('budget');
     showToast('予算書を保存しました', 'success');
     await loadBudgetPage();
   } catch (error) {
@@ -1912,3 +2517,2554 @@ function escapeHtml(value) {
 }
 
 function escapeAttribute(value) { return escapeHtml(value); }
+
+
+/* === Fiscal year / settlement enhancement override block === */
+storageKeys.currentFiscalYear = 'accountingCurrentFiscalYear';
+state.currentFiscalYear = state.currentFiscalYear || null;
+state.settlementRows = state.settlementRows || [];
+state.settlementPdfBlobUrl = state.settlementPdfBlobUrl || '';
+
+function cacheEnhancedEls_() {
+  Object.assign(els, {
+    startupFiscalYear: document.getElementById('startupFiscalYear'),
+    startupYearStatus: document.getElementById('startupYearStatus'),
+    currentFiscalYearLabel: document.getElementById('currentFiscalYearLabel'),
+    switchFiscalYearButton: document.getElementById('switchFiscalYearButton'),
+    subjectFiscalYear: document.getElementById('subjectFiscalYear'),
+    settlementFiscalYear: document.getElementById('settlementFiscalYear'),
+    refreshSettlementButton: document.getElementById('refreshSettlementButton'),
+    exportSettlementPdfButton: document.getElementById('exportSettlementPdfButton'),
+    settlementIncomeTotal: document.getElementById('settlementIncomeTotal'),
+    settlementExpenseTotal: document.getElementById('settlementExpenseTotal'),
+    settlementBalanceTotal: document.getElementById('settlementBalanceTotal'),
+    settlementCountLabel: document.getElementById('settlementCountLabel'),
+    settlementTableBody: document.getElementById('settlementTableBody'),
+    settlementPdfResult: document.getElementById('settlementPdfResult'),
+    switchYearModal: document.getElementById('switchYearModal'),
+    switchYearList: document.getElementById('switchYearList')
+  });
+}
+
+function ensureEnhancedLayout_() {
+  ensureStartupFiscalYearUi_();
+  ensureHeaderFiscalYearUi_();
+  ensureSettlementNav_();
+  ensureSubjectsFiscalYearUi_();
+  ensureSettlementPage_();
+  ensureSwitchYearModal_();
+  cacheEnhancedEls_();
+}
+
+function ensureStartupFiscalYearUi_() {
+  const card = document.querySelector('#userSelectScreen .startup-card');
+  if (!card || document.getElementById('startupFiscalYear')) return;
+  const statusHtml = '<div id="startupYearStatus" class="fiscal-year-badge fiscal-status-current">年度未選択</div>';
+  const toolbar = card.querySelector('.user-select-toolbar');
+  const html = `
+    <div class="year-entry-row">
+      <label class="field compact-field required-field">
+        <span>開始年度</span>
+        <select id="startupFiscalYear" required></select>
+      </label>
+      <div>${statusHtml}</div>
+    </div>
+    <div class="inline-note year-help-note">宍粟市野球部の年度は 10月開始 / 9月終了です。例：2026年10月〜2027年9月は 2026年度（令和8年度）として扱います。</div>
+  `;
+  toolbar.insertAdjacentHTML('afterend', html);
+}
+
+function ensureHeaderFiscalYearUi_() {
+  const headerActions = document.querySelector('.header-actions');
+  if (!headerActions || document.getElementById('currentFiscalYearLabel')) return;
+  const currentUserBox = headerActions.querySelector('.current-user-box');
+  if (currentUserBox) {
+    currentUserBox.insertAdjacentHTML('afterend', `
+      <div class="current-user-box fiscal-year-box">
+        <span class="label">現在年度</span>
+        <strong id="currentFiscalYearLabel" class="fiscal-year-badge fiscal-status-current">-</strong>
+      </div>
+    `);
+  }
+  const switchUserButton = document.getElementById('switchUserButton');
+  if (switchUserButton && !document.getElementById('switchFiscalYearButton')) {
+    switchUserButton.insertAdjacentHTML('afterend', '<button id="switchFiscalYearButton" class="button secondary" type="button">年度切替</button>');
+  }
+}
+
+function ensureSettlementNav_() {
+  const nav = document.querySelector('.side-nav');
+  if (!nav || nav.querySelector('[data-page="settlement"]')) return;
+  const budgetButton = nav.querySelector('[data-page="budget"]');
+  const html = '<button class="side-nav-button" data-page="settlement" type="button">決算書</button>';
+  if (budgetButton) {
+    budgetButton.insertAdjacentHTML('afterend', html);
+  } else {
+    nav.insertAdjacentHTML('beforeend', html);
+  }
+}
+
+function ensureSubjectsFiscalYearUi_() {
+  const actions = document.querySelector('#page-subjects .page-actions');
+  if (!actions || document.getElementById('subjectFiscalYear')) return;
+  const first = actions.querySelector('.field');
+  const html = `
+    <label class="field compact-field required-field">
+      <span>対象年度</span>
+      <select id="subjectFiscalYear" required></select>
+    </label>
+  `;
+  if (first) first.insertAdjacentHTML('beforebegin', html);
+  const desc = document.querySelector('#page-subjects .page-description');
+  if (desc && !document.querySelector('.subject-page-note')) {
+    desc.insertAdjacentHTML('afterend', '<div class="inline-note subject-page-note">科目マスタは共通管理しつつ、年度ごとに使用可否・表示順・備考を切り替えます。</div>');
+  }
+}
+
+function ensureSettlementPage_() {
+  const contentArea = document.querySelector('.content-area');
+  if (!contentArea || document.getElementById('page-settlement')) return;
+  const budgetSection = document.getElementById('page-budget');
+  const html = `
+    <section id="page-settlement" class="page-section">
+      <div class="page-head">
+        <div>
+          <h2 class="page-title">決算書</h2>
+          <p class="page-description">年度ごとの収支実績を科目別に確認し、最終PDFを出力します。</p>
+          <div class="inline-note settlement-note">PDFはご提示いただいた一般会計決算書レイアウトに寄せて、収入の部 / 支出の部 / 差引額を出力します。</div>
+        </div>
+        <div class="page-actions wrap-actions">
+          <label class="field compact-field required-field">
+            <span>年度</span>
+            <select id="settlementFiscalYear" required></select>
+          </label>
+          <button id="refreshSettlementButton" class="button secondary" type="button">更新</button>
+          <button id="exportSettlementPdfButton" class="button primary" type="button">PDF出力</button>
+        </div>
+      </div>
+
+      <div class="summary-grid">
+        <article class="summary-card settlement-income">
+          <div class="summary-label">収入合計</div>
+          <div id="settlementIncomeTotal" class="summary-value">0 円</div>
+        </article>
+        <article class="summary-card settlement-expense">
+          <div class="summary-label">支出合計</div>
+          <div id="settlementExpenseTotal" class="summary-value">0 円</div>
+        </article>
+        <article class="summary-card settlement-balance">
+          <div class="summary-label">差引額</div>
+          <div id="settlementBalanceTotal" class="summary-value">0 円</div>
+        </article>
+      </div>
+
+      <div id="settlementPdfResult" class="card pdf-result-card hidden"></div>
+
+      <div class="card table-card">
+        <div class="card-title-row">
+          <div>
+            <div class="card-title">決算明細</div>
+            <div class="inline-note">年度で有効な科目を優先表示し、予算額・決算額・差額・備考を確認できます。</div>
+          </div>
+          <div id="settlementCountLabel" class="inline-note">0件</div>
+        </div>
+        <div class="table-wrap settlement-table-wrap">
+          <table class="settlement-table">
+            <thead>
+              <tr>
+                <th>収支区分</th>
+                <th>科目コード</th>
+                <th>科目名</th>
+                <th class="text-right">予算額</th>
+                <th class="text-right">決算額</th>
+                <th class="text-right">差額</th>
+                <th>備考</th>
+              </tr>
+            </thead>
+            <tbody id="settlementTableBody">
+              <tr><td colspan="7" class="empty-cell">データを読み込んでください</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  `;
+  if (budgetSection) {
+    budgetSection.insertAdjacentHTML('afterend', html);
+  } else {
+    contentArea.insertAdjacentHTML('beforeend', html);
+  }
+}
+
+function ensureSwitchYearModal_() {
+  if (document.getElementById('switchYearModal')) return;
+  document.body.insertAdjacentHTML('beforeend', `
+    <div id="switchYearModal" class="modal hidden">
+      <div class="modal-backdrop" data-close-modal="switchYearModal"></div>
+      <div class="modal-dialog">
+        <div class="modal-header">
+          <h3>年度切替</h3>
+          <button class="icon-button" type="button" data-close-modal="switchYearModal">×</button>
+        </div>
+        <div class="modal-body">
+          <p class="inline-note modal-note">青系 = 今年度 / オレンジ系 = 過年度 / グリーン系 = 未来年度</p>
+          <div id="switchYearList" class="year-option-list"></div>
+        </div>
+      </div>
+    </div>
+  `);
+}
+
+function getFiscalYearFromDate(date) {
+  const target = date instanceof Date ? date : new Date(date);
+  const year = target.getFullYear();
+  const month = target.getMonth() + 1;
+  return month >= 10 ? year : year - 1;
+}
+
+function getCurrentFiscalYear_() {
+  return getFiscalYearFromDate(new Date());
+}
+
+function toJapaneseEraFiscalYearLabel_(year) {
+  const n = Number(year);
+  if (!n) return `${year}年度`;
+  if (n >= 2019) return `令和${n - 2018}年度`;
+  if (n >= 1989) return `平成${n - 1988}年度`;
+  return `${n}年度`;
+}
+
+function formatFiscalYearDisplay_(year) {
+  const n = Number(year);
+  if (!n) return '-';
+  return `${n}年度（${toJapaneseEraFiscalYearLabel_(n)}）`;
+}
+
+function getFiscalYearStatus_(year) {
+  const current = getCurrentFiscalYear_();
+  const n = Number(year);
+  if (!n) return 'current';
+  if (n === current) return 'current';
+  if (n < current) return 'past';
+  return 'future';
+}
+
+function getFiscalYearStatusText_(status) {
+  if (status === 'past') return '過年度';
+  if (status === 'future') return '未来年度';
+  return '今年度';
+}
+
+function getManagedFiscalYearSelects_() {
+  return [
+    els.startupFiscalYear,
+    els.homeFiscalYear,
+    els.expenseFiscalYear,
+    els.formFiscalYear,
+    els.travelTransferFiscalYear,
+    els.incomeFiscalYear,
+    els.incomeFormFiscalYear,
+    els.budgetFiscalYear,
+    els.subjectFiscalYear,
+    els.settlementFiscalYear
+  ].filter(Boolean);
+}
+
+function restoreCurrentFiscalYear() {
+  try {
+    const saved = Number(localStorage.getItem(storageKeys.currentFiscalYear) || '');
+    state.currentFiscalYear = Number.isFinite(saved) && saved > 0 ? saved : getCurrentFiscalYear_();
+  } catch (error) {
+    console.warn(error);
+    state.currentFiscalYear = getCurrentFiscalYear_();
+  }
+}
+
+function saveCurrentFiscalYear(year) {
+  const numericYear = Number(year);
+  state.currentFiscalYear = numericYear || getCurrentFiscalYear_();
+  try {
+    localStorage.setItem(storageKeys.currentFiscalYear, String(state.currentFiscalYear));
+  } catch (error) {
+    console.warn(error);
+  }
+  applyFiscalYearUi_();
+}
+
+function populateFiscalYearOptions() {
+  const selectedYear = Number(state.currentFiscalYear || getCurrentFiscalYear_());
+  const years = getSelectableFiscalYears_();
+  getManagedFiscalYearSelects_().forEach(function(select) {
+    select.innerHTML = years.map(function(year) {
+      return `<option value="${year}">${formatFiscalYearDisplay_(year)}</option>`;
+    }).join('');
+    select.value = String(selectedYear);
+  });
+  applyFiscalYearUi_();
+}
+
+function applyFiscalYearUi_() {
+  const fiscalYear = Number(state.currentFiscalYear || getCurrentFiscalYear_());
+  const status = getFiscalYearStatus_(fiscalYear);
+  const className = `fiscal-year-badge fiscal-status-${status}`;
+  document.body.classList.remove('fiscal-theme-current', 'fiscal-theme-past', 'fiscal-theme-future');
+  document.body.classList.add(`fiscal-theme-${status}`);
+  getManagedFiscalYearSelects_().forEach(function(select) {
+    if (!Array.from(select.options).some(function(option) { return option.value === String(fiscalYear); })) {
+      const option = document.createElement('option');
+      option.value = String(fiscalYear);
+      option.textContent = formatFiscalYearDisplay_(fiscalYear);
+      select.appendChild(option);
+    }
+    select.value = String(fiscalYear);
+    select.classList.remove('fiscal-status-select-current', 'fiscal-status-select-past', 'fiscal-status-select-future');
+    select.classList.add(`fiscal-status-select-${status}`);
+  });
+  if (els.currentFiscalYearLabel) {
+    els.currentFiscalYearLabel.className = className;
+    els.currentFiscalYearLabel.textContent = formatFiscalYearDisplay_(fiscalYear);
+  }
+  if (els.startupYearStatus) {
+    els.startupYearStatus.className = className;
+    els.startupYearStatus.textContent = `${formatFiscalYearDisplay_(fiscalYear)} / ${getFiscalYearStatusText_(status)}`;
+  }
+}
+
+function updateCurrentUserDisplay() {
+  if (els.currentUserName) {
+    els.currentUserName.textContent = state.currentUser ? state.currentUser.name : '未選択';
+  }
+  applyFiscalYearUi_();
+}
+
+function showUserSelectScreen() {
+  if (els.userSelectScreen) els.userSelectScreen.classList.remove('hidden');
+  if (els.appShell) els.appShell.classList.add('hidden');
+  applyFiscalYearUi_();
+}
+
+function showAppShell() {
+  if (els.userSelectScreen) els.userSelectScreen.classList.add('hidden');
+  if (els.appShell) els.appShell.classList.remove('hidden');
+  applyFiscalYearUi_();
+}
+
+function bindFiscalYearChange_(select) {
+  if (!select) return;
+  select.addEventListener('change', function() {
+    const nextYear = Number(select.value || getCurrentFiscalYear_());
+    if (nextYear === Number(state.currentFiscalYear || 0)) {
+      applyFiscalYearUi_();
+      return;
+    }
+    if (hasUnsavedChanges() && !window.confirm(UNSAVED_CHANGES_MESSAGE)) {
+      select.value = String(state.currentFiscalYear || getCurrentFiscalYear_());
+      applyFiscalYearUi_();
+      return;
+    }
+    if (typeof discardAllUnsavedChanges === 'function') discardAllUnsavedChanges();
+    saveCurrentFiscalYear(nextYear);
+    refreshPageForFiscalYearChange_();
+  });
+}
+
+async function refreshPageForFiscalYearChange_() {
+  if (!state.currentUser) return;
+  try {
+    const page = getCurrentPageName();
+    if (page !== 'expenses' && page !== 'incomes') await loadSubjects();
+    if (page === 'home') return await loadHomeSummary();
+    if (page === 'expenses') return await loadExpenseList();
+    if (page === 'incomes') return await loadIncomeList();
+    if (page === 'budget') return await loadBudgetPage({ force: true });
+    if (page === 'subjects') return await loadSubjectMaster();
+    if (page === 'settlement') return await loadSettlementPage();
+    if (page === 'expense-form' && state.expenseForm.mode !== 'edit') return prepareExpenseForm('create');
+    if (page === 'income-form' && state.incomeForm.mode !== 'edit') return prepareIncomeForm('create');
+  } catch (error) {
+    showToast(error.message, 'error');
+  }
+}
+
+function renderYearSwitchList_() {
+  if (!els.switchYearList) return;
+  const baseYear = Number(state.currentFiscalYear || getCurrentFiscalYear_());
+  const years = getSelectableFiscalYears_();
+  els.switchYearList.innerHTML = years.map(function(year) {
+    const status = getFiscalYearStatus_(year);
+    return `
+      <button type="button" class="year-option-card fiscal-status-${status}" data-switch-year="${year}">
+        <strong>${escapeHtml(formatFiscalYearDisplay_(year))}</strong>
+        <div class="sub">${escapeHtml(getFiscalYearStatusText_(status))} / 10月開始〜翌9月終了</div>
+      </button>
+    `;
+  }).join('');
+  els.switchYearList.querySelectorAll('[data-switch-year]').forEach(function(button) {
+    button.addEventListener('click', async function() {
+      const nextYear = Number(button.dataset.switchYear || 0);
+      if (nextYear === Number(state.currentFiscalYear || 0)) {
+        closeModal('switchYearModal', { force: true });
+        return;
+      }
+      if (hasUnsavedChanges() && !window.confirm(UNSAVED_CHANGES_MESSAGE)) return;
+      if (typeof discardAllUnsavedChanges === 'function') discardAllUnsavedChanges();
+      saveCurrentFiscalYear(nextYear);
+      closeModal('switchYearModal', { force: true });
+      await refreshPageForFiscalYearChange_();
+      showToast(`表示年度を ${formatFiscalYearDisplay_(nextYear)} に切り替えました`, 'success');
+    });
+  });
+}
+
+function openSwitchYearModal() {
+  renderYearSwitchList_();
+  openModal('switchYearModal');
+}
+
+async function selectUserAndEnter(user) {
+  if (hasUnsavedChanges() && !window.confirm(UNSAVED_CHANGES_MESSAGE)) return;
+  if (typeof discardAllUnsavedChanges === 'function') discardAllUnsavedChanges();
+  saveCurrentUser(user);
+  saveCurrentFiscalYear(Number((els.startupFiscalYear && els.startupFiscalYear.value) || state.currentFiscalYear || getCurrentFiscalYear_()));
+  showAppShell();
+  await loadSubjects();
+  prepareExpenseForm('create');
+  prepareIncomeForm('create');
+  switchPage('home');
+  showToast(`${user.name} さんで ${formatFiscalYearDisplay_(state.currentFiscalYear)} を開始しました`, 'success');
+  await loadHomeSummary();
+}
+
+async function switchCurrentUser(user) {
+  if (hasUnsavedChanges() && !window.confirm(UNSAVED_CHANGES_MESSAGE)) return;
+  if (typeof discardAllUnsavedChanges === 'function') discardAllUnsavedChanges();
+  saveCurrentUser(user);
+  closeModal('switchUserModal');
+  showToast(`現在ユーザーを ${user.name} さんに切り替えました`, 'success');
+}
+
+function bindEvents() {
+  const on = function(el, eventName, handler) { if (el) el.addEventListener(eventName, handler); };
+
+  on(els.reloadUsersButton, 'click', function() { loadUsers(); });
+  on(els.userSearchInput, 'input', function() {
+    renderUserList(els.userList, state.users, els.userSearchInput.value, selectUserAndEnter);
+  });
+  on(els.switchUserSearchInput, 'input', function() {
+    renderUserList(els.switchUserList, state.users, els.switchUserSearchInput.value, switchCurrentUser);
+  });
+  on(els.switchUserButton, 'click', openSwitchUserModal);
+  on(els.openSwitchUserFromHome, 'click', openSwitchUserModal);
+  on(els.switchFiscalYearButton, 'click', openSwitchYearModal);
+  on(els.refreshHomeButton, 'click', function() { loadHomeSummary(); });
+
+  on(els.goExpensesButton, 'click', function() { if (switchPage('expenses')) loadExpenseList(); });
+  on(els.goExpenseCreateButton, 'click', openExpenseCreateForm);
+  on(els.goIncomesButton, 'click', function() { if (switchPage('incomes')) loadIncomeList(); });
+  on(els.goIncomeCreateButton, 'click', openIncomeCreateForm);
+  on(els.openTravelTransferFromHome, 'click', function() { openTravelTransferModal(); });
+
+  on(els.searchExpensesButton, 'click', function() { loadExpenseList(); });
+  on(els.expenseKeyword, 'keydown', function(event) { if (event.key === 'Enter') { event.preventDefault(); loadExpenseList(); } });
+  on(els.openExpenseCreateButton, 'click', openExpenseCreateForm);
+  on(els.openTravelTransferButton, 'click', function() { openTravelTransferModal(); });
+  on(els.editExpenseButton, 'click', function() {
+    if (!state.selectedExpense || !state.selectedExpense.voucher) return;
+    openExpenseEditForm(state.selectedExpense.voucher, state.selectedExpense.evidence || null);
+  });
+  on(els.deleteExpenseButton, 'click', deleteSelectedExpense);
+  on(els.backToExpenseListButton, 'click', function() { if (switchPage('expenses')) loadExpenseList(); });
+  on(els.resetExpenseFormButton, 'click', function() {
+    if (state.expenseForm.mode === 'edit' && state.selectedExpense && state.selectedExpense.voucher) {
+      openExpenseEditForm(state.selectedExpense.voucher, state.selectedExpense.evidence || null);
+      return;
+    }
+    prepareExpenseForm('create');
+    showToast('入力内容をリセットしました', 'success');
+  });
+  on(els.openTravelTransferFromForm, 'click', function() { openTravelTransferModal(); });
+  on(els.saveExpenseButton, 'click', function() { saveExpense(false); });
+  on(els.saveExpenseButtonBottom, 'click', function() { saveExpense(false); });
+  on(els.formEvidenceFile, 'change', onExpenseEvidenceFileChange);
+  on(els.removeEvidenceCheckbox, 'change', renderExpenseFormEvidenceInfo);
+
+  on(els.searchIncomesButton, 'click', function() { loadIncomeList(); });
+  on(els.incomeKeyword, 'keydown', function(event) { if (event.key === 'Enter') { event.preventDefault(); loadIncomeList(); } });
+  on(els.openIncomeCreateButton, 'click', openIncomeCreateForm);
+  on(els.editIncomeButton, 'click', function() {
+    if (!state.selectedIncome || !state.selectedIncome.voucher) return;
+    openIncomeEditForm(state.selectedIncome.voucher, state.selectedIncome.evidence || null);
+  });
+  on(els.deleteIncomeButton, 'click', deleteSelectedIncome);
+  on(els.backToIncomeListButton, 'click', function() { if (switchPage('incomes')) loadIncomeList(); });
+  on(els.resetIncomeFormButton, 'click', function() {
+    if (state.incomeForm.mode === 'edit' && state.selectedIncome && state.selectedIncome.voucher) {
+      openIncomeEditForm(state.selectedIncome.voucher, state.selectedIncome.evidence || null);
+      return;
+    }
+    prepareIncomeForm('create');
+    showToast('入力内容をリセットしました', 'success');
+  });
+  on(els.saveIncomeButton, 'click', function() { saveIncome(false); });
+  on(els.saveIncomeButtonBottom, 'click', function() { saveIncome(false); });
+  on(els.incomeFormEvidenceFile, 'change', onIncomeEvidenceFileChange);
+  on(els.incomeRemoveEvidenceCheckbox, 'change', renderIncomeFormEvidenceInfo);
+
+  on(els.searchMembersButton, 'click', renderMemberTable);
+  on(els.reloadMembersButton, 'click', reloadMemberMaster);
+  on(els.saveMemberOrderButton, 'click', saveMemberOrder);
+  on(els.resetMemberOrderButton, 'click', resetMemberOrder);
+  on(els.memberKeyword, 'keydown', function(event) { if (event.key === 'Enter') { event.preventDefault(); renderMemberTable(); } });
+  on(els.openMemberCreateButton, 'click', openMemberCreateModal);
+  on(els.editMemberButton, 'click', function() { if (state.selectedMember) openMemberEditModal(state.selectedMember); });
+  on(els.deleteMemberButton, 'click', deleteSelectedMember);
+  on(els.memberFormSaveButton, 'click', saveMember);
+
+  on(els.searchSubjectsButton, 'click', function() { loadSubjectMaster(); });
+  on(els.reloadSubjectsButton, 'click', function() { loadSubjectMaster(); });
+  on(els.subjectTypeFilter, 'change', function() { loadSubjectMaster(); });
+  on(els.subjectKeyword, 'keydown', function(event) { if (event.key === 'Enter') { event.preventDefault(); loadSubjectMaster(); } });
+  on(els.openSubjectCreateButton, 'click', openSubjectCreateModal);
+  on(els.editSubjectButton, 'click', function() { if (state.selectedSubject) openSubjectEditModal(state.selectedSubject); });
+  on(els.deleteSubjectButton, 'click', deleteSelectedSubject);
+  on(els.subjectFormSaveButton, 'click', saveSubject);
+
+  on(els.reloadBudgetButton, 'click', function() { loadBudgetPage(); });
+  on(els.budgetTypeFilter, 'change', function() { renderBudgetTable(); });
+  on(els.exportBudgetPdfButton, 'click', generateBudgetPdf);
+  on(els.saveBudgetButton, 'click', saveBudgetRows);
+
+  on(els.refreshSettlementButton, 'click', loadSettlementPage);
+  on(els.exportSettlementPdfButton, 'click', generateSettlementPdf);
+
+  on(els.searchTravelTransferButton, 'click', function() { loadTravelTransferList(); });
+  on(els.travelTransferKeyword, 'keydown', function(event) { if (event.key === 'Enter') { event.preventDefault(); loadTravelTransferList(); } });
+
+  getManagedFiscalYearSelects_().forEach(bindFiscalYearChange_);
+
+  document.querySelectorAll('.side-nav-button[data-page]').forEach(function(button) {
+    button.addEventListener('click', function() {
+      const page = button.dataset.page;
+      if (!switchPage(page)) return;
+      if (page === 'home') loadHomeSummary();
+      if (page === 'expenses') loadExpenseList();
+      if (page === 'expense-form' && !state.expenseForm.voucherNo && state.expenseForm.mode !== 'edit') prepareExpenseForm('create');
+      if (page === 'incomes') loadIncomeList();
+      if (page === 'income-form' && !state.incomeForm.voucherNo && state.incomeForm.mode !== 'edit') prepareIncomeForm('create');
+      if (page === 'members') loadMemberMaster();
+      if (page === 'subjects') loadSubjectMaster();
+      if (page === 'budget') loadBudgetPage();
+      if (page === 'settlement') loadSettlementPage();
+    });
+  });
+
+  document.querySelectorAll('[data-close-modal]').forEach(function(button) {
+    button.addEventListener('click', function() { closeModal(button.dataset.closeModal); });
+  });
+}
+
+async function init() {
+  ensureEnhancedLayout_();
+  cacheEnhancedEls_();
+  bindEvents();
+  bindUnsavedChangeListeners();
+  restoreCurrentFiscalYear();
+  populateFiscalYearOptions();
+  restoreCurrentUser();
+  await loadUsers();
+
+  if (state.currentUser) {
+    showAppShell();
+    await loadSubjects();
+    prepareExpenseForm('create');
+    prepareIncomeForm('create');
+    if (els.budgetTypeFilter) els.budgetTypeFilter.value = '';
+    switchPage('home', { force: true });
+    await loadHomeSummary();
+  } else {
+    showUserSelectScreen();
+  }
+}
+
+async function loadSubjects() {
+  showLoading('科目一覧を読み込んでいます...');
+  try {
+    const fiscalYear = Number(state.currentFiscalYear || getCurrentFiscalYear_());
+    const [expenseResult, incomeResult] = await Promise.all([
+      apiGet('accounting/listSubjects', { type: '支出', fiscalYear: fiscalYear }),
+      apiGet('accounting/listSubjects', { type: '収入', fiscalYear: fiscalYear })
+    ]);
+    state.expenseSubjects = expenseResult.subjects || [];
+    state.incomeSubjects = incomeResult.subjects || [];
+  } catch (error) {
+    state.expenseSubjects = [];
+    state.incomeSubjects = [];
+    showToast(error.message, 'error');
+  } finally {
+    renderExpenseSubjectOptions();
+    renderIncomeSubjectOptions();
+    hideLoading();
+  }
+}
+
+async function loadSubjectMaster() {
+  if (!state.currentUser) return showUserSelectScreen();
+  showLoading('科目一覧を読み込んでいます...');
+  try {
+    const fiscalYear = Number((els.subjectFiscalYear && els.subjectFiscalYear.value) || state.currentFiscalYear || getCurrentFiscalYear_());
+    const result = await apiGet('accounting/listSubjects', {
+      type: els.subjectTypeFilter ? els.subjectTypeFilter.value : '',
+      keyword: (els.subjectKeyword && els.subjectKeyword.value || '').trim(),
+      fiscalYear: fiscalYear,
+      includeDisabled: 'true'
+    });
+    state.subjectMasterRows = (result.subjects || []).slice().sort(function(a, b) {
+      const typeOrder = { '収入': 0, '支出': 1 };
+      const aType = Object.prototype.hasOwnProperty.call(typeOrder, a['収支区分']) ? typeOrder[a['収支区分']] : 9;
+      const bType = Object.prototype.hasOwnProperty.call(typeOrder, b['収支区分']) ? typeOrder[b['収支区分']] : 9;
+      if (aType !== bType) return aType - bType;
+      const orderComp = Number(a['表示順'] || 0) - Number(b['表示順'] || 0);
+      if (orderComp !== 0) return orderComp;
+      return String(a['科目コード'] || '').localeCompare(String(b['科目コード'] || ''), 'ja');
+    });
+    renderSubjectTable();
+    if (state.selectedSubject) {
+      const matched = state.subjectMasterRows.find(function(row) { return row['科目コード'] === state.selectedSubject['科目コード']; });
+      matched ? renderSubjectDetail(matched) : clearSubjectDetail();
+    } else {
+      clearSubjectDetail();
+    }
+  } catch (error) {
+    state.subjectMasterRows = [];
+    renderSubjectTable();
+    clearSubjectDetail();
+    showToast(error.message, 'error');
+  } finally {
+    hideLoading();
+  }
+}
+
+function renderSubjectDetail(subject) {
+  state.selectedSubject = subject;
+  els.subjectDetailEmpty.classList.add('hidden');
+  els.subjectDetailBody.classList.remove('hidden');
+  els.subjectDetailCode.textContent = subject['科目コード'] || '-';
+  els.subjectDetailName.textContent = subject['科目名'] || '-';
+  els.subjectDetailType.textContent = subject['収支区分'] || '-';
+  els.subjectDetailSortOrder.textContent = String(subject['表示順'] || 0);
+  els.subjectDetailEnabled.textContent = String(subject['使用可否']) !== 'false' ? '使用中' : '停止';
+  els.subjectDetailNote.textContent = subject['備考'] || '-';
+  els.editSubjectButton.disabled = false;
+  els.deleteSubjectButton.disabled = false;
+  renderSubjectTable();
+}
+
+function openSubjectCreateModal() {
+  state.subjectForm = { mode: 'create', subjectCode: '', initialSubject: null };
+  els.subjectFormModalTitle.textContent = '科目登録';
+  els.subjectFormCode.readOnly = false;
+  els.subjectCodeReadonlyRow.classList.remove('readonly-field');
+  els.subjectFormCode.value = '';
+  els.subjectFormCode.required = true;
+  els.subjectFormName.value = '';
+  els.subjectFormType.value = els.subjectTypeFilter.value || '';
+  els.subjectFormSortOrder.value = '';
+  els.subjectFormNote.value = '';
+  els.subjectFormEnabled.checked = true;
+  openModal('subjectFormModal');
+  setUnsavedBaseline('subjectForm', getSubjectFormSnapshot());
+}
+
+function openSubjectEditModal(subject) {
+  state.subjectForm = { mode: 'edit', subjectCode: subject['科目コード'] || '', initialSubject: clonePlain(subject) || null };
+  els.subjectFormModalTitle.textContent = `科目編集：${subject['科目コード'] || ''}`;
+  els.subjectFormCode.readOnly = true;
+  els.subjectCodeReadonlyRow.classList.add('readonly-field');
+  els.subjectFormCode.value = subject['科目コード'] || '';
+  els.subjectFormCode.required = false;
+  els.subjectFormName.value = subject['科目名'] || '';
+  els.subjectFormType.value = subject['収支区分'] || '';
+  els.subjectFormSortOrder.value = String(subject['表示順'] || 0);
+  els.subjectFormNote.value = subject['備考'] || '';
+  els.subjectFormEnabled.checked = String(subject['使用可否']) !== 'false';
+  openModal('subjectFormModal');
+  setUnsavedBaseline('subjectForm', getSubjectFormSnapshot());
+}
+
+async function saveSubject() {
+  if (!state.currentUser) return showToast('利用者を選択してください', 'error');
+  try {
+    const fiscalYear = Number((els.subjectFiscalYear && els.subjectFiscalYear.value) || state.currentFiscalYear || getCurrentFiscalYear_());
+    const subjectCode = requireValue(els.subjectFormCode.value, '科目コードを入力してください').trim();
+    const subjectName = requireValue(els.subjectFormName.value, '科目名を入力してください').trim();
+    const type = requireValue(els.subjectFormType.value, '収支区分を選択してください');
+    const sortOrder = Number(els.subjectFormSortOrder.value || 0);
+    const data = {
+      fiscalYear: fiscalYear,
+      subjectCode: subjectCode,
+      subjectName: subjectName,
+      type: type,
+      sortOrder: Number.isFinite(sortOrder) ? sortOrder : 0,
+      enabled: els.subjectFormEnabled.checked,
+      note: els.subjectFormNote.value.trim()
+    };
+    showLoading(state.subjectForm.mode === 'edit' ? '科目を更新しています...' : '科目を登録しています...');
+    if (state.subjectForm.mode === 'edit') {
+      await apiPost('accounting/updateSubject', { currentUser: state.currentUser, fiscalYear: fiscalYear, subjectCode: state.subjectForm.subjectCode, data: data });
+      showToast('科目を更新しました', 'success');
+    } else {
+      await apiPost('accounting/createSubject', { currentUser: state.currentUser, fiscalYear: fiscalYear, data: data });
+      showToast('科目を登録しました', 'success');
+    }
+    clearUnsavedContext('subjectForm');
+    closeModal('subjectFormModal', { force: true });
+    await loadSubjects();
+    await loadSubjectMaster();
+  } catch (error) {
+    showToast(error.message, 'error');
+  } finally {
+    hideLoading();
+  }
+}
+
+async function deleteSelectedSubject() {
+  if (!state.selectedSubject) return;
+  const fiscalYear = Number((els.subjectFiscalYear && els.subjectFiscalYear.value) || state.currentFiscalYear || getCurrentFiscalYear_());
+  const code = state.selectedSubject['科目コード'] || '';
+  if (!window.confirm(`${code} を削除します。全年度設定からも削除されます。よろしいですか。`)) return;
+  showLoading('科目を削除しています...');
+  try {
+    await apiPost('accounting/deleteSubject', { currentUser: state.currentUser, fiscalYear: fiscalYear, subjectCode: code });
+    showToast('科目を削除しました', 'success');
+    clearSubjectDetail();
+    await loadSubjects();
+    await loadSubjectMaster();
+  } catch (error) {
+    showToast(error.message, 'error');
+  } finally {
+    hideLoading();
+  }
+}
+
+async function loadHomeSummary() {
+  if (!state.currentUser) {
+    showUserSelectScreen();
+    return;
+  }
+  showLoading('ホーム情報を集計しています...');
+  try {
+    const fiscalYear = Number((els.homeFiscalYear && els.homeFiscalYear.value) || state.currentFiscalYear || getCurrentFiscalYear_());
+    const [expenseResult, incomeResult] = await Promise.all([
+      apiGet('accounting/listExpenseVouchers', { fiscalYear: fiscalYear }),
+      apiGet('accounting/listIncomeVouchers', { fiscalYear: fiscalYear })
+    ]);
+    const expenseRows = expenseResult.vouchers || [];
+    const incomeRows = incomeResult.vouchers || [];
+    const expenseTotal = expenseRows.reduce(function(sum, row) { return sum + Number(row['支出金額'] || 0); }, 0);
+    const incomeTotal = incomeRows.reduce(function(sum, row) { return sum + Number(row['収入金額'] || 0); }, 0);
+    const balanceTotal = incomeTotal - expenseTotal;
+    els.homeExpenseTotal.textContent = formatCurrency(expenseTotal);
+    els.homeIncomeTotal.textContent = formatCurrency(incomeTotal);
+    els.homeBalanceTotal.textContent = formatCurrency(balanceTotal);
+  } catch (error) {
+    showToast(error.message, 'error');
+  } finally {
+    hideLoading();
+  }
+}
+
+function prepareExpenseForm(mode, options) {
+  const source = options || {};
+  state.expenseForm.initialSource = clonePlain(source || {});
+  state.expenseForm.mode = mode;
+  state.expenseForm.voucherNo = '';
+  state.expenseForm.existingEvidence = null;
+  state.expenseForm.pendingEvidenceFile = null;
+  state.expenseForm.selectedTravel = null;
+  els.formEvidenceFile.value = '';
+  els.removeEvidenceCheckbox.checked = false;
+
+  if (mode === 'edit' && source.voucher) {
+    const voucher = source.voucher;
+    state.expenseForm.voucherNo = voucher['伝票番号'] || '';
+    state.expenseForm.existingEvidence = source.evidence || null;
+    els.expenseFormTitle.textContent = `支出伝票編集：${voucher['伝票番号'] || ''}`;
+    els.formVoucherNo.value = voucher['伝票番号'] || '';
+    els.formFiscalYear.value = String(voucher['年度'] || state.currentFiscalYear || getCurrentFiscalYear_());
+    renderExpenseSubjectOptions(voucher['科目コード'] || '');
+    els.formExpenseDate.value = toDateInputValue(voucher['支出日']);
+    els.formSummary.value = voucher['摘要'] || '';
+    els.formPayee.value = voucher['支払先'] || '';
+    els.formAmount.value = toNumericInputValue(voucher['支出金額']);
+    els.formRelatedTravelControlNo.value = voucher['関連旅費管理番号'] || '';
+    els.formNote.value = voucher['備考'] || '';
+    els.removeEvidenceRow.classList.remove('hidden');
+    renderExpenseFormEvidenceInfo();
+    setUnsavedBaseline('expenseForm', getExpenseFormSnapshot());
+    return;
+  }
+
+  const travel = source.travel || null;
+  const defaultYear = Number(travel ? (travel.fiscalYear || state.currentFiscalYear || getCurrentFiscalYear_()) : (state.currentFiscalYear || getCurrentFiscalYear_()));
+  state.expenseForm.selectedTravel = travel;
+  els.expenseFormTitle.textContent = travel ? '支出伝票登録（旅費申請から転記）' : '支出伝票登録';
+  els.formVoucherNo.value = '';
+  els.formFiscalYear.value = String(defaultYear);
+  renderExpenseSubjectOptions('EXP001');
+  els.formExpenseDate.value = travel ? toDateInputValue(travel.travelDate) : todayInputValue();
+  els.formSummary.value = travel ? [travel.tripName, travel.driverName].filter(Boolean).join(' / ') : '';
+  els.formPayee.value = travel ? (travel.driverName || '') : '';
+  els.formAmount.value = travel ? toNumericInputValue(travel.paymentAmount) : '';
+  els.formRelatedTravelControlNo.value = travel ? (travel.controlNo || '') : '';
+  els.formNote.value = travel ? (travel.note || '') : '';
+  els.removeEvidenceRow.classList.add('hidden');
+  renderExpenseFormEvidenceInfo();
+  setUnsavedBaseline('expenseForm', getExpenseFormSnapshot());
+}
+
+function prepareIncomeForm(mode, options) {
+  const source = options || {};
+  state.incomeForm.initialSource = clonePlain(source || {});
+  state.incomeForm.mode = mode;
+  state.incomeForm.voucherNo = '';
+  state.incomeForm.existingEvidence = null;
+  state.incomeForm.pendingEvidenceFile = null;
+  els.incomeFormEvidenceFile.value = '';
+  els.incomeRemoveEvidenceCheckbox.checked = false;
+
+  if (mode === 'edit' && source.voucher) {
+    const voucher = source.voucher;
+    state.incomeForm.voucherNo = voucher['伝票番号'] || '';
+    state.incomeForm.existingEvidence = source.evidence || null;
+    els.incomeFormTitle.textContent = `収入伝票編集：${voucher['伝票番号'] || ''}`;
+    els.incomeFormVoucherNo.value = voucher['伝票番号'] || '';
+    els.incomeFormFiscalYear.value = String(voucher['年度'] || state.currentFiscalYear || getCurrentFiscalYear_());
+    renderIncomeSubjectOptions(voucher['科目コード'] || '');
+    els.incomeFormDate.value = toDateInputValue(voucher['収入日']);
+    els.incomeFormSummary.value = voucher['摘要'] || '';
+    els.incomeFormPayer.value = voucher['入金元'] || '';
+    els.incomeFormAmount.value = toNumericInputValue(voucher['収入金額']);
+    els.incomeFormNote.value = voucher['備考'] || '';
+    els.incomeRemoveEvidenceRow.classList.remove('hidden');
+    renderIncomeFormEvidenceInfo();
+    setUnsavedBaseline('incomeForm', getIncomeFormSnapshot());
+    return;
+  }
+
+  const defaultYear = Number(state.currentFiscalYear || getCurrentFiscalYear_());
+  els.incomeFormTitle.textContent = '収入伝票登録';
+  els.incomeFormVoucherNo.value = '';
+  els.incomeFormFiscalYear.value = String(defaultYear);
+  renderIncomeSubjectOptions('INC001');
+  els.incomeFormDate.value = todayInputValue();
+  els.incomeFormSummary.value = '';
+  els.incomeFormPayer.value = '';
+  els.incomeFormAmount.value = '';
+  els.incomeFormNote.value = '';
+  els.incomeRemoveEvidenceRow.classList.add('hidden');
+  renderIncomeFormEvidenceInfo();
+  setUnsavedBaseline('incomeForm', getIncomeFormSnapshot());
+}
+
+async function loadBudgetPage(options) {
+  const opts = options || {};
+  if (!state.currentUser) return showUserSelectScreen();
+  if (!opts.force && getCurrentPageName() === 'budget' && hasUnsavedChanges('budget')) {
+    if (!window.confirm(UNSAVED_CHANGES_MESSAGE)) return;
+    clearUnsavedContext('budget');
+  }
+  clearBudgetPdfResult();
+  if (els.budgetTypeFilter) els.budgetTypeFilter.value = '';
+  showLoading('予算書を読み込んでいます...');
+  try {
+    const fiscalYear = Number(requireValue((els.budgetFiscalYear && els.budgetFiscalYear.value) || state.currentFiscalYear, '年度を選択してください'));
+    const previousFiscalYear = fiscalYear - 1;
+    const [expenseSubjectsResult, incomeSubjectsResult, currentBudgetResult, previousBudgetResult, currentExpenseResult, currentIncomeResult, previousExpenseResult, previousIncomeResult] = await Promise.all([
+      apiGet('accounting/listSubjects', { type: '支出', fiscalYear: fiscalYear }),
+      apiGet('accounting/listSubjects', { type: '収入', fiscalYear: fiscalYear }),
+      apiGet('accounting/listBudgetRows', { fiscalYear: fiscalYear }),
+      apiGet('accounting/listBudgetRows', { fiscalYear: previousFiscalYear }),
+      apiGet('accounting/listExpenseVouchers', { fiscalYear: fiscalYear }),
+      apiGet('accounting/listIncomeVouchers', { fiscalYear: fiscalYear }),
+      apiGet('accounting/listExpenseVouchers', { fiscalYear: previousFiscalYear }),
+      apiGet('accounting/listIncomeVouchers', { fiscalYear: previousFiscalYear })
+    ]);
+
+    const subjectSeedRows = [];
+    (expenseSubjectsResult.subjects || []).forEach(function(row) { subjectSeedRows.push(row); });
+    (incomeSubjectsResult.subjects || []).forEach(function(row) { subjectSeedRows.push(row); });
+
+    const currentBudgetRows = currentBudgetResult.rows || [];
+    const previousBudgetRows = previousBudgetResult.rows || [];
+    const currentExpenses = currentExpenseResult.vouchers || [];
+    const currentIncomes = currentIncomeResult.vouchers || [];
+    const previousExpenses = previousExpenseResult.vouchers || [];
+    const previousIncomes = previousIncomeResult.vouchers || [];
+
+    const currentActualMap = {};
+    currentExpenses.forEach(function(row) {
+      const key = ['支出', row['科目コード'] || ''].join('|');
+      currentActualMap[key] = Number(currentActualMap[key] || 0) + Number(row['支出金額'] || 0);
+    });
+    currentIncomes.forEach(function(row) {
+      const key = ['収入', row['科目コード'] || ''].join('|');
+      currentActualMap[key] = Number(currentActualMap[key] || 0) + Number(row['収入金額'] || 0);
+    });
+
+    const previousBudgetMap = {};
+    previousBudgetRows.forEach(function(row) {
+      const key = [row['収支区分'] || '', row['科目コード'] || ''].join('|');
+      const initialBudget = Number(row['当初予算額'] || 0);
+      const revisedBudget = Number(row['補正予算額'] || 0);
+      const budgetTotal = Number(row['予算合計額'] || 0);
+      const mergedBudget = initialBudget + revisedBudget;
+      previousBudgetMap[key] = mergedBudget || budgetTotal || 0;
+    });
+
+    const previousSettlementMap = {};
+    previousExpenses.forEach(function(row) {
+      const key = ['支出', row['科目コード'] || ''].join('|');
+      previousSettlementMap[key] = Number(previousSettlementMap[key] || 0) + Number(row['支出金額'] || 0);
+    });
+    previousIncomes.forEach(function(row) {
+      const key = ['収入', row['科目コード'] || ''].join('|');
+      previousSettlementMap[key] = Number(previousSettlementMap[key] || 0) + Number(row['収入金額'] || 0);
+    });
+
+    const rowMap = {};
+    subjectSeedRows.forEach(function(row) {
+      const key = [row['収支区分'] || '', row['科目コード'] || ''].join('|');
+      rowMap[key] = {
+        fiscalYear: fiscalYear,
+        type: row['収支区分'] || '',
+        subjectCode: row['科目コード'] || '',
+        subjectName: row['科目名'] || '',
+        initialBudget: 0,
+        revisedBudget: 0,
+        actualAmount: Number(currentActualMap[key] || 0),
+        previousBudgetAmount: Number(previousBudgetMap[key] || 0),
+        previousSettlementAmount: Number(previousSettlementMap[key] || 0),
+        note: '',
+        enabled: String(row['使用可否']) !== 'false',
+        sortOrder: Number(row['表示順'] || 0)
+      };
+    });
+
+    currentBudgetRows.forEach(function(row) {
+      const key = [row['収支区分'] || '', row['科目コード'] || ''].join('|');
+      const current = rowMap[key] || {};
+      rowMap[key] = Object.assign(current, {
+        fiscalYear: fiscalYear,
+        type: row['収支区分'] || current.type || '',
+        subjectCode: row['科目コード'] || current.subjectCode || '',
+        subjectName: current.subjectName || row['科目名'] || '',
+        initialBudget: Number(row['当初予算額'] || row['予算合計額'] || 0),
+        revisedBudget: 0,
+        actualAmount: Number(currentActualMap[key] || row['実績額'] || 0),
+        previousBudgetAmount: Number(previousBudgetMap[key] || 0),
+        previousSettlementAmount: Number(previousSettlementMap[key] || 0),
+        note: row['備考'] || '',
+        sortOrder: Number(current.sortOrder || 0)
+      });
+    });
+
+    Object.keys(currentActualMap).forEach(function(key) {
+      if (rowMap[key]) return;
+      const parts = key.split('|');
+      rowMap[key] = {
+        fiscalYear: fiscalYear,
+        type: parts[0] || '',
+        subjectCode: parts[1] || '',
+        subjectName: '',
+        initialBudget: 0,
+        revisedBudget: 0,
+        actualAmount: Number(currentActualMap[key] || 0),
+        previousBudgetAmount: Number(previousBudgetMap[key] || 0),
+        previousSettlementAmount: Number(previousSettlementMap[key] || 0),
+        note: '',
+        sortOrder: 0
+      };
+    });
+
+    Object.keys(previousBudgetMap).concat(Object.keys(previousSettlementMap)).forEach(function(key) {
+      if (rowMap[key]) return;
+      const parts = key.split('|');
+      rowMap[key] = {
+        fiscalYear: fiscalYear,
+        type: parts[0] || '',
+        subjectCode: parts[1] || '',
+        subjectName: '',
+        initialBudget: 0,
+        revisedBudget: 0,
+        actualAmount: Number(currentActualMap[key] || 0),
+        previousBudgetAmount: Number(previousBudgetMap[key] || 0),
+        previousSettlementAmount: Number(previousSettlementMap[key] || 0),
+        note: '',
+        sortOrder: 0
+      };
+    });
+
+    state.budgetRows = Object.values(rowMap).filter(function(row) {
+      return row.enabled !== false && (row.subjectCode || row.subjectName);
+    }).sort(function(a, b) {
+      const typeOrder = { '収入': 0, '支出': 1 };
+      const aType = Object.prototype.hasOwnProperty.call(typeOrder, a.type) ? typeOrder[a.type] : 9;
+      const bType = Object.prototype.hasOwnProperty.call(typeOrder, b.type) ? typeOrder[b.type] : 9;
+      if (aType !== bType) return aType - bType;
+      const sortComp = Number(a.sortOrder || 0) - Number(b.sortOrder || 0);
+      if (sortComp !== 0) return sortComp;
+      return String(a.subjectCode || '').localeCompare(String(b.subjectCode || ''), 'ja');
+    });
+
+    const previousIncomeTotal = previousIncomes.reduce(function(sum, row) { return sum + Number(row['収入金額'] || 0); }, 0);
+    const previousExpenseTotal = previousExpenses.reduce(function(sum, row) { return sum + Number(row['支出金額'] || 0); }, 0);
+    state.budgetPreviousSummary = {
+      incomeTotal: previousIncomeTotal,
+      expenseTotal: previousExpenseTotal,
+      balance: previousIncomeTotal - previousExpenseTotal
+    };
+
+    els.budgetFiscalYear.dataset.loadedValue = String(fiscalYear);
+    state.budgetInitialRows = clonePlain(state.budgetRows) || [];
+    state.budgetInitialSummary = clonePlain(state.budgetPreviousSummary) || { incomeTotal: 0, expenseTotal: 0, balance: 0 };
+    renderBudgetTable();
+    setUnsavedBaseline('budget', getBudgetSnapshot());
+  } catch (error) {
+    state.budgetRows = [];
+    state.budgetPreviousSummary = { incomeTotal: 0, expenseTotal: 0, balance: 0 };
+    renderBudgetTable();
+    showToast(error.message, 'error');
+  } finally {
+    hideLoading();
+  }
+}
+
+async function loadSettlementPage() {
+  if (!state.currentUser) return showUserSelectScreen();
+  clearSettlementPdfResult();
+  showLoading('決算書を読み込んでいます...');
+  try {
+    const fiscalYear = Number(requireValue((els.settlementFiscalYear && els.settlementFiscalYear.value) || state.currentFiscalYear, '年度を選択してください'));
+    const result = await apiGet('accounting/buildSettlementSummary', { fiscalYear: fiscalYear });
+    state.settlementRows = result.summary || [];
+    renderSettlementTable();
+    if (els.settlementIncomeTotal) els.settlementIncomeTotal.textContent = formatCurrency(result.incomeTotal || 0);
+    if (els.settlementExpenseTotal) els.settlementExpenseTotal.textContent = formatCurrency(result.expenseTotal || 0);
+    if (els.settlementBalanceTotal) els.settlementBalanceTotal.textContent = formatCurrency(result.balance || 0);
+  } catch (error) {
+    state.settlementRows = [];
+    renderSettlementTable();
+    showToast(error.message, 'error');
+  } finally {
+    hideLoading();
+  }
+}
+
+function renderSettlementTable() {
+  if (!els.settlementTableBody) return;
+  const rows = state.settlementRows || [];
+  if (els.settlementCountLabel) els.settlementCountLabel.textContent = `${rows.length}件`;
+  if (!rows.length) {
+    els.settlementTableBody.innerHTML = '<tr><td colspan="7" class="empty-cell">該当する決算データがありません。</td></tr>';
+    return;
+  }
+  const sections = ['収入', '支出'];
+  const html = [];
+  sections.forEach(function(section) {
+    const sectionRows = rows.filter(function(row) { return row.type === section; });
+    if (!sectionRows.length) return;
+    html.push(`<tr class="settlement-section-row"><td colspan="7">${escapeHtml(section)}の部</td></tr>`);
+    sectionRows.forEach(function(row) {
+      html.push(`
+        <tr>
+          <td>${escapeHtml(row.type || '')}</td>
+          <td>${escapeHtml(row.subjectCode || '')}</td>
+          <td>${escapeHtml(row.subjectName || '')}</td>
+          <td class="text-right">${escapeHtml(formatNumber(row.budgetAmount || 0))}</td>
+          <td class="text-right">${escapeHtml(formatNumber(row.actualAmount || 0))}</td>
+          <td class="text-right">${escapeHtml(formatNumber(row.diffAmount || 0))}</td>
+          <td>${escapeHtml(row.note || '')}</td>
+        </tr>
+      `);
+    });
+    const totalBudget = sectionRows.reduce(function(sum, row) { return sum + Number(row.budgetAmount || 0); }, 0);
+    const totalActual = sectionRows.reduce(function(sum, row) { return sum + Number(row.actualAmount || 0); }, 0);
+    const totalDiff = sectionRows.reduce(function(sum, row) { return sum + Number(row.diffAmount || 0); }, 0);
+    html.push(`
+      <tr class="settlement-total-row">
+        <td colspan="3">${escapeHtml(section)}合計</td>
+        <td class="text-right">${escapeHtml(formatNumber(totalBudget))}</td>
+        <td class="text-right">${escapeHtml(formatNumber(totalActual))}</td>
+        <td class="text-right">${escapeHtml(formatNumber(totalDiff))}</td>
+        <td></td>
+      </tr>
+    `);
+  });
+  els.settlementTableBody.innerHTML = html.join('');
+}
+
+function clearSettlementPdfResult() {
+  if (state.settlementPdfBlobUrl) {
+    URL.revokeObjectURL(state.settlementPdfBlobUrl);
+    state.settlementPdfBlobUrl = '';
+  }
+  if (els.settlementPdfResult) {
+    els.settlementPdfResult.classList.add('hidden');
+    els.settlementPdfResult.innerHTML = '';
+  }
+}
+
+function renderSettlementPdfResult(result) {
+  if (!els.settlementPdfResult) return;
+  clearSettlementPdfResult();
+  state.settlementPdfBlobUrl = createBlobUrlFromBase64(result.pdfBase64, result.mimeType);
+  els.settlementPdfResult.classList.remove('hidden');
+  els.settlementPdfResult.innerHTML = `
+    <div class="pdf-title">決算書PDFを生成しました</div>
+    <div class="budget-pdf-result-meta">ファイル名: ${escapeHtml(result.fileName || '')}${result.createdAt ? ` / 生成日時: ${escapeHtml(result.createdAt)}` : ''}</div>
+    <div class="pdf-links">
+      <a href="${escapeAttribute(state.settlementPdfBlobUrl)}" target="_blank" rel="noopener noreferrer">PDFを開く</a>
+      <a href="${escapeAttribute(state.settlementPdfBlobUrl)}" download="${escapeAttribute(result.fileName || 'settlement.pdf')}">PDFをダウンロード</a>
+    </div>
+    <div class="budget-pdf-result-note">PDFは一時生成です。画面を閉じるか再読み込みするとリンクは無効になります。</div>
+  `;
+  triggerFileDownload(state.settlementPdfBlobUrl, result.fileName || 'settlement.pdf');
+}
+
+async function generateSettlementPdf() {
+  if (!state.currentUser) return showToast('利用者を選択してください', 'error');
+  const fiscalYear = requireValue((els.settlementFiscalYear && els.settlementFiscalYear.value) || state.currentFiscalYear, '年度を選択してください');
+  clearSettlementPdfResult();
+  if (!window.confirm(`${fiscalYear}年度の決算書PDFを生成しますか？`)) return;
+  showLoading('決算書PDFを生成しています...');
+  try {
+    const result = await apiPost('accounting/exportSettlementSheet', {
+      currentUser: state.currentUser,
+      fiscalYear: Number(fiscalYear)
+    });
+    renderSettlementPdfResult(result);
+    showToast('決算書PDFを生成しました', 'success');
+  } catch (error) {
+    showToast(error.message, 'error');
+  } finally {
+    hideLoading();
+  }
+}
+
+
+/* === CSV import/export enhancement block === */
+state.csvImportKind = state.csvImportKind || '';
+state.csvImportLastResult = state.csvImportLastResult || null;
+state.csvImportObjectUrl = state.csvImportObjectUrl || '';
+state.csvExportObjectUrl = state.csvExportObjectUrl || '';
+
+const EXPENSE_IMPORT_TEMPLATE_HEADERS = ['伝票番号','年度','科目コード','科目名','支出日','支出金額','摘要','備考','支払先','関連旅費管理番号','登録日時','更新日時','登録者','更新者'];
+const INCOME_IMPORT_TEMPLATE_HEADERS = ['伝票番号','年度','科目コード','科目名','収入日','収入金額','摘要','備考','入金元','登録日時','更新日時','登録者','更新者'];
+
+const _cacheEnhancedElsForCsv_ = cacheEnhancedEls_;
+cacheEnhancedEls_ = function() {
+  if (typeof _cacheEnhancedElsForCsv_ === 'function') _cacheEnhancedElsForCsv_();
+  Object.assign(els, {
+    exportExpenseCsvButton: document.getElementById('exportExpenseCsvButton'),
+    openExpenseCsvImportButton: document.getElementById('openExpenseCsvImportButton'),
+    downloadExpenseTemplateButton: document.getElementById('downloadExpenseTemplateButton'),
+    exportIncomeCsvButton: document.getElementById('exportIncomeCsvButton'),
+    openIncomeCsvImportButton: document.getElementById('openIncomeCsvImportButton'),
+    downloadIncomeTemplateButton: document.getElementById('downloadIncomeTemplateButton'),
+    csvImportModal: document.getElementById('csvImportModal'),
+    csvImportTitle: document.getElementById('csvImportTitle'),
+    csvImportLead: document.getElementById('csvImportLead'),
+    csvImportRequiredColumns: document.getElementById('csvImportRequiredColumns'),
+    csvImportOptionalColumns: document.getElementById('csvImportOptionalColumns'),
+    csvImportTemplateHint: document.getElementById('csvImportTemplateHint'),
+    csvImportFile: document.getElementById('csvImportFile'),
+    csvImportFileName: document.getElementById('csvImportFileName'),
+    csvImportExecuteButton: document.getElementById('csvImportExecuteButton'),
+    csvImportResult: document.getElementById('csvImportResult')
+  });
+};
+
+const _ensureEnhancedLayoutForCsv_ = ensureEnhancedLayout_;
+ensureEnhancedLayout_ = function() {
+  if (typeof _ensureEnhancedLayoutForCsv_ === 'function') _ensureEnhancedLayoutForCsv_();
+  ensureCsvFeatureLayout_();
+  cacheEnhancedEls_();
+};
+
+const _bindEventsForCsv_ = bindEvents;
+bindEvents = function() {
+  if (typeof _bindEventsForCsv_ === 'function') _bindEventsForCsv_();
+  bindCsvFeatureEvents_();
+};
+
+function ensureCsvFeatureLayout_() {
+  ensureExpenseCsvActions_();
+  ensureIncomeCsvActions_();
+  ensureCsvImportModal_();
+}
+
+function ensureExpenseCsvActions_() {
+  const actions = document.querySelector('#page-expenses .page-actions');
+  if (!actions || document.getElementById('exportExpenseCsvButton')) return;
+  actions.insertAdjacentHTML('beforeend', `
+    <div class="csv-action-group">
+      <button id="exportExpenseCsvButton" class="button secondary" type="button">CSV出力</button>
+      <button id="openExpenseCsvImportButton" class="button warning" type="button">CSV取込</button>
+      <button id="downloadExpenseTemplateButton" class="button secondary" type="button">テンプレートCSV</button>
+    </div>
+  `);
+}
+
+function ensureIncomeCsvActions_() {
+  const actions = document.querySelector('#page-incomes .page-actions');
+  if (!actions || document.getElementById('exportIncomeCsvButton')) return;
+  actions.insertAdjacentHTML('beforeend', `
+    <div class="csv-action-group">
+      <button id="exportIncomeCsvButton" class="button secondary" type="button">CSV出力</button>
+      <button id="openIncomeCsvImportButton" class="button warning" type="button">CSV取込</button>
+      <button id="downloadIncomeTemplateButton" class="button secondary" type="button">テンプレートCSV</button>
+    </div>
+  `);
+}
+
+function ensureCsvImportModal_() {
+  if (document.getElementById('csvImportModal')) return;
+  document.body.insertAdjacentHTML('beforeend', `
+    <div id="csvImportModal" class="modal hidden">
+      <div class="modal-backdrop" data-close-modal="csvImportModal"></div>
+      <div class="modal-dialog wide-dialog">
+        <div class="modal-header">
+          <h3 id="csvImportTitle">CSV取込</h3>
+          <button class="icon-button" type="button" data-close-modal="csvImportModal">×</button>
+        </div>
+        <div class="modal-body csv-import-modal-body">
+          <p id="csvImportLead" class="inline-note modal-note">CSVファイルを選択して取り込みます。</p>
+          <div class="csv-guide-grid">
+            <div class="card csv-guide-card">
+              <div class="card-title">必須列</div>
+              <div id="csvImportRequiredColumns" class="csv-column-chips"></div>
+            </div>
+            <div class="card csv-guide-card">
+              <div class="card-title">任意列</div>
+              <div id="csvImportOptionalColumns" class="csv-column-chips"></div>
+            </div>
+          </div>
+          <div class="csv-template-hint" id="csvImportTemplateHint"></div>
+          <div class="form-grid single-form-grid compact-modal-grid">
+            <label class="field required-field">
+              <span>CSVファイル</span>
+              <input type="file" id="csvImportFile" accept=".csv,text/csv" />
+            </label>
+          </div>
+          <div id="csvImportFileName" class="inline-note">未選択</div>
+          <div class="form-footer button-row wrap-actions modal-footer-actions">
+            <button id="csvImportExecuteButton" class="button success" type="button">取込実行</button>
+          </div>
+          <div id="csvImportResult" class="csv-import-result hidden"></div>
+        </div>
+      </div>
+    </div>
+  `);
+}
+
+function bindCsvFeatureEvents_() {
+  if (els.exportExpenseCsvButton && !els.exportExpenseCsvButton.dataset.bound) {
+    els.exportExpenseCsvButton.dataset.bound = '1';
+    els.exportExpenseCsvButton.addEventListener('click', function() { exportAccountingCsv_('expense'); });
+  }
+  if (els.openExpenseCsvImportButton && !els.openExpenseCsvImportButton.dataset.bound) {
+    els.openExpenseCsvImportButton.dataset.bound = '1';
+    els.openExpenseCsvImportButton.addEventListener('click', function() { openCsvImportModal_('expense'); });
+  }
+  if (els.downloadExpenseTemplateButton && !els.downloadExpenseTemplateButton.dataset.bound) {
+    els.downloadExpenseTemplateButton.dataset.bound = '1';
+    els.downloadExpenseTemplateButton.addEventListener('click', function() { downloadImportTemplateCsv_('expense'); });
+  }
+  if (els.exportIncomeCsvButton && !els.exportIncomeCsvButton.dataset.bound) {
+    els.exportIncomeCsvButton.dataset.bound = '1';
+    els.exportIncomeCsvButton.addEventListener('click', function() { exportAccountingCsv_('income'); });
+  }
+  if (els.openIncomeCsvImportButton && !els.openIncomeCsvImportButton.dataset.bound) {
+    els.openIncomeCsvImportButton.dataset.bound = '1';
+    els.openIncomeCsvImportButton.addEventListener('click', function() { openCsvImportModal_('income'); });
+  }
+  if (els.downloadIncomeTemplateButton && !els.downloadIncomeTemplateButton.dataset.bound) {
+    els.downloadIncomeTemplateButton.dataset.bound = '1';
+    els.downloadIncomeTemplateButton.addEventListener('click', function() { downloadImportTemplateCsv_('income'); });
+  }
+  if (els.csvImportFile && !els.csvImportFile.dataset.bound) {
+    els.csvImportFile.dataset.bound = '1';
+    els.csvImportFile.addEventListener('change', function() {
+      const file = els.csvImportFile.files && els.csvImportFile.files[0];
+      if (els.csvImportFileName) els.csvImportFileName.textContent = file ? `${file.name} / ${formatFileSize(file.size)}` : '未選択';
+    });
+  }
+  if (els.csvImportExecuteButton && !els.csvImportExecuteButton.dataset.bound) {
+    els.csvImportExecuteButton.dataset.bound = '1';
+    els.csvImportExecuteButton.addEventListener('click', executeCsvImport_);
+  }
+}
+
+function getCsvImportConfig_(kind) {
+  if (kind === 'expense') {
+    return {
+      title: '支出CSV取込',
+      lead: '過去の支出データを CSV で一括取り込みできます。伝票番号は空欄なら自動採番、入力済みなら重複チェックを行います。',
+      required: ['年度', '科目名 または 科目コード', '支出日', '支出金額', '摘要'],
+      optional: ['伝票番号', '科目コード', '科目名', '支払先', '関連旅費管理番号', '登録日時', '更新日時', '登録者', '更新者'],
+      hint: '文字コードは UTF-8（BOM付き推奨）。支出先は空欄でも取り込めます。支払状況・支払日はCSVになくてもよく、科目コードが空欄でも既存判定または新規科目自動作成を行います。',
+      templateName: 'expense_import_template.csv',
+      action: 'accounting/importExpenseCsv',
+      refresh: function() { return loadExpenseList(); }
+    };
+  }
+  return {
+    title: '収入CSV取込',
+    lead: '過去の収入データを CSV で一括取り込みできます。伝票番号は空欄なら自動採番、入力済みなら重複チェックを行います。',
+    required: ['年度', '科目名 または 科目コード', '収入日', '収入金額', '摘要'],
+    optional: ['伝票番号', '科目コード', '科目名', '入金元', '登録日時', '更新日時', '登録者', '更新者'],
+    hint: '文字コードは UTF-8（BOM付き推奨）。入金元は空欄でも取り込めます。入金確認状況・入金確認日は不要で、科目コードが空欄でも既存判定または新規科目自動作成を行います。',
+    templateName: 'income_import_template.csv',
+    action: 'accounting/importIncomeCsv',
+    refresh: function() { return loadIncomeList(); }
+  };
+}
+
+function renderColumnChips_(container, columns) {
+  if (!container) return;
+  container.innerHTML = (columns || []).map(function(name) {
+    return `<span class="csv-chip">${escapeHtml(name)}</span>`;
+  }).join('');
+}
+
+function openCsvImportModal_(kind) {
+  state.csvImportKind = kind;
+  state.csvImportLastResult = null;
+  const config = getCsvImportConfig_(kind);
+  if (els.csvImportTitle) els.csvImportTitle.textContent = config.title;
+  if (els.csvImportLead) els.csvImportLead.textContent = config.lead;
+  renderColumnChips_(els.csvImportRequiredColumns, config.required);
+  renderColumnChips_(els.csvImportOptionalColumns, config.optional);
+  if (els.csvImportTemplateHint) {
+    els.csvImportTemplateHint.innerHTML = `<div class="inline-note">${escapeHtml(config.hint)}<br>同梱テンプレート: <strong>${escapeHtml(config.templateName)}</strong></div>`;
+  }
+  if (els.csvImportFile) els.csvImportFile.value = '';
+  if (els.csvImportFileName) els.csvImportFileName.textContent = '未選択';
+  if (els.csvImportResult) {
+    els.csvImportResult.classList.add('hidden');
+    els.csvImportResult.innerHTML = '';
+  }
+  openModal('csvImportModal');
+}
+
+function buildCsvText_(rows) {
+  return '\ufeff' + (rows || []).map(function(row) {
+    return (row || []).map(function(value) {
+      const text = String(value === undefined || value === null ? '' : value).replace(/"/g, '""');
+      return /[",\r\n]/.test(text) ? `"${text}"` : text;
+    }).join(',');
+  }).join('\r\n') + '\r\n';
+}
+
+function buildExpenseTemplateRows_() {
+  const fiscalYear = Number(state.currentFiscalYear || getCurrentFiscalYear_());
+  const previousFiscalYear = fiscalYear - 1;
+  return [
+    EXPENSE_IMPORT_TEMPLATE_HEADERS,
+    ['', fiscalYear, '', '旅費交通費', '2026/09/15', '12000', '遠征バス代', '秋季大会遠征', '', '', '', '', '', ''],
+    ['', fiscalYear, 'EXP002', '', '2026/08/28', '18500', 'ボール・ライン用品購入', '練習用備品の補充', '', '', '', '', '', ''],
+    ['', previousFiscalYear, '', '新設科目サンプル', '2025/11/05', '3200', '氷・飲料購入', '科目コード空欄でも自動作成確認用', '', '', '', '', '', '']
+  ];
+}
+
+function buildIncomeTemplateRows_() {
+  const fiscalYear = Number(state.currentFiscalYear || getCurrentFiscalYear_());
+  const previousFiscalYear = fiscalYear - 1;
+  return [
+    INCOME_IMPORT_TEMPLATE_HEADERS,
+    ['', fiscalYear, 'INC001', '部費収入', '2026/09/10', '30000', '9月分部費', '3年生分', '3年生部員一同', '確認済', '2026/09/10', '', '', '', ''],
+    ['', fiscalYear, 'INC002', '補助金収入', '2026/08/05', '50000', '市補助金入金', '前期分', '宍粟市スポーツ振興課', '確認済', '2026/08/05', '', '', '', ''],
+    ['', fiscalYear, 'INC003', '寄付金収入', '2026/07/18', '10000', 'OB会寄付', '夏大会激励金', '宍粟市野球部OB会', '確認済', '2026/07/18', '', '', '', ''],
+    ['', previousFiscalYear, 'INC004', '雑収入', '2025/12/01', '4500', '自販機売上精算', '11月分', '球場売店', '未確認', '', '', '', '', '']
+  ];
+}
+
+function downloadImportTemplateCsv_(kind) {
+  const rows = kind === 'expense' ? buildExpenseTemplateRows_() : buildIncomeTemplateRows_();
+  const fileName = kind === 'expense' ? 'expense_import_template.csv' : 'income_import_template.csv';
+  triggerTextDownload_(buildCsvText_(rows), fileName, 'text/csv;charset=utf-8');
+  showToast('テンプレートCSVをダウンロードしました', 'success');
+}
+
+function revokeCsvObjectUrl_(key) {
+  if (state[key]) {
+    URL.revokeObjectURL(state[key]);
+    state[key] = '';
+  }
+}
+
+function triggerTextDownload_(text, fileName, mimeType) {
+  revokeCsvObjectUrl_('csvExportObjectUrl');
+  const blob = new Blob([text], { type: mimeType || 'text/plain;charset=utf-8' });
+  state.csvExportObjectUrl = URL.createObjectURL(blob);
+  triggerFileDownload(state.csvExportObjectUrl, fileName || 'download.txt');
+}
+
+async function exportAccountingCsv_(kind) {
+  const isExpense = kind === 'expense';
+  const fiscalYear = isExpense ? (els.expenseFiscalYear && els.expenseFiscalYear.value) : (els.incomeFiscalYear && els.incomeFiscalYear.value);
+  if (!fiscalYear) return showToast('年度を選択してください', 'error');
+  showLoading(isExpense ? '支出CSVを出力しています...' : '収入CSVを出力しています...');
+  try {
+    const result = await apiGet(isExpense ? 'accounting/exportExpenseCsv' : 'accounting/exportIncomeCsv', { fiscalYear: fiscalYear });
+    revokeCsvObjectUrl_('csvExportObjectUrl');
+    state.csvExportObjectUrl = createBlobUrlFromBase64(result.csvBase64, result.mimeType || 'text/csv');
+    triggerFileDownload(state.csvExportObjectUrl, result.fileName || (isExpense ? 'expense.csv' : 'income.csv'));
+    showToast(isExpense ? '支出CSVを出力しました' : '収入CSVを出力しました', 'success');
+  } catch (error) {
+    showToast(error.message, 'error');
+  } finally {
+    hideLoading();
+  }
+}
+
+function readFileAsText_(file) {
+  return new Promise(function(resolve, reject) {
+    const reader = new FileReader();
+    reader.onload = function() { resolve(String(reader.result || '')); };
+    reader.onerror = function() { reject(new Error('CSVファイルの読み込みに失敗しました')); };
+    reader.readAsText(file, 'utf-8');
+  });
+}
+
+function renderCsvImportResult_(result) {
+  if (!els.csvImportResult) return;
+  const importedCount = Number(result.importedCount || 0);
+  const errorCount = Number(result.errorCount || 0);
+  const warningCount = Number(result.warningCount || 0);
+  const errorRows = result.errors || [];
+  const warningRows = result.warnings || [];
+
+  const errorTable = errorRows.length ? `
+    <div class="table-wrap csv-result-table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>CSV行</th>
+            <th>内容</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${errorRows.map(function(row) {
+            return `<tr><td>${escapeHtml(String(row.rowNumber || '-'))}</td><td>${escapeHtml(row.message || '')}</td></tr>`;
+          }).join('')}
+        </tbody>
+      </table>
+    </div>
+  ` : '<div class="inline-note">エラーはありません。</div>';
+
+  const warningTable = warningRows.length ? `
+    <div class="table-wrap csv-result-table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>CSV行</th>
+            <th>内容</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${warningRows.map(function(row) {
+            return `<tr><td>${escapeHtml(String(row.rowNumber || '-'))}</td><td>${escapeHtml(row.message || '')}</td></tr>`;
+          }).join('')}
+        </tbody>
+      </table>
+    </div>
+  ` : '<div class="inline-note">警告はありません。</div>';
+
+  els.csvImportResult.classList.remove('hidden');
+  els.csvImportResult.innerHTML = `
+    <div class="csv-result-summary">
+      <div class="csv-result-card success">
+        <div class="csv-result-label">取込成功</div>
+        <div class="csv-result-value">${escapeHtml(String(importedCount))}件</div>
+      </div>
+      <div class="csv-result-card warning">
+        <div class="csv-result-label">警告</div>
+        <div class="csv-result-value">${escapeHtml(String(warningCount))}件</div>
+      </div>
+      <div class="csv-result-card danger">
+        <div class="csv-result-label">エラー</div>
+        <div class="csv-result-value">${escapeHtml(String(errorCount))}件</div>
+      </div>
+    </div>
+    <div class="csv-result-block">
+      <div class="card-title">取込結果</div>
+      <div class="inline-note">${escapeHtml(result.message || '')}</div>
+    </div>
+    <div class="csv-result-block">
+      <div class="card-title">エラー一覧</div>
+      ${errorTable}
+    </div>
+    <div class="csv-result-block">
+      <div class="card-title">警告一覧</div>
+      ${warningTable}
+    </div>
+  `;
+}
+
+async function executeCsvImport_() {
+  if (!state.currentUser) return showToast('利用者を選択してください', 'error');
+  const config = getCsvImportConfig_(state.csvImportKind || 'expense');
+  const file = els.csvImportFile && els.csvImportFile.files ? els.csvImportFile.files[0] : null;
+  if (!file) return showToast('CSVファイルを選択してください', 'error');
+  showLoading('CSVを取り込んでいます...');
+  try {
+    const csvText = await readFileAsText_(file);
+    const result = await apiPost(config.action, {
+      currentUser: state.currentUser,
+      fileName: file.name,
+      csvText: csvText
+    });
+    state.csvImportLastResult = result;
+    renderCsvImportResult_(result);
+    await loadHomeSummary();
+    await config.refresh();
+    showToast(result.errorCount ? 'CSV取込が完了しました（一部エラーあり）' : 'CSV取込が完了しました', result.errorCount ? 'warning' : 'success');
+  } catch (error) {
+    showToast(error.message, 'error');
+  } finally {
+    hideLoading();
+  }
+}
+
+
+/* === settlement enhancement v20260904 === */
+storageKeys.settlementDraftPrefix = 'accountingSettlementDraft_';
+state.settlementMeta = state.settlementMeta || {
+  reportDate: '',
+  auditDate: '',
+  directorName: '',
+  accountantName: '',
+  auditorName: ''
+};
+
+function getSettlementFiscalYear_() {
+  return Number((els.settlementFiscalYear && els.settlementFiscalYear.value) || state.currentFiscalYear || getCurrentFiscalYear_());
+}
+
+function getSettlementDraftStorageKey_(fiscalYear) {
+  return `${storageKeys.settlementDraftPrefix}${Number(fiscalYear || 0)}`;
+}
+
+function getDefaultSettlementMeta_() {
+  return {
+    reportDate: '',
+    auditDate: '',
+    directorName: '',
+    accountantName: '',
+    auditorName: ''
+  };
+}
+
+function readSettlementDraft_(fiscalYear) {
+  try {
+    const raw = localStorage.getItem(getSettlementDraftStorageKey_(fiscalYear));
+    if (!raw) return { meta: getDefaultSettlementMeta_(), notes: {} };
+    const parsed = JSON.parse(raw);
+    return {
+      meta: Object.assign(getDefaultSettlementMeta_(), parsed && parsed.meta ? parsed.meta : {}),
+      notes: parsed && parsed.notes && typeof parsed.notes === 'object' ? parsed.notes : {}
+    };
+  } catch (error) {
+    console.warn(error);
+    return { meta: getDefaultSettlementMeta_(), notes: {} };
+  }
+}
+
+function writeSettlementDraft_(fiscalYear, silent) {
+  try {
+    const payload = {
+      meta: getSettlementMetaFromForm_(),
+      notes: getSettlementNotesMap_()
+    };
+    localStorage.setItem(getSettlementDraftStorageKey_(fiscalYear), JSON.stringify(payload));
+    if (!silent) showToast('決算書入力内容を保存しました', 'success');
+  } catch (error) {
+    console.warn(error);
+    if (!silent) showToast('ブラウザ保存に失敗しました', 'error');
+  }
+}
+
+function getSettlementNotesMap_() {
+  const map = {};
+  (state.settlementRows || []).forEach(function(row) {
+    const key = [row.type || '', row.subjectCode || ''].join('|');
+    map[key] = row.note || '';
+  });
+  return map;
+}
+
+function applySettlementDraftToRows_(rows, draft) {
+  const noteMap = draft && draft.notes ? draft.notes : {};
+  return (rows || []).map(function(row) {
+    const cloned = Object.assign({}, row);
+    const key = [cloned.type || '', cloned.subjectCode || ''].join('|');
+    if (Object.prototype.hasOwnProperty.call(noteMap, key)) cloned.note = noteMap[key] || '';
+    return cloned;
+  });
+}
+
+function ensureSettlementEnhancedLayout_() {
+  const page = document.getElementById('page-settlement');
+  if (!page) return;
+  const actions = page.querySelector('.page-actions');
+  if (actions && !document.getElementById('saveSettlementButton')) {
+    const exportButton = document.getElementById('exportSettlementPdfButton');
+    const saveHtml = '<button id="saveSettlementButton" class="button success" type="button">入力内容を保存</button>';
+    if (exportButton) {
+      exportButton.insertAdjacentHTML('beforebegin', saveHtml);
+    } else {
+      actions.insertAdjacentHTML('beforeend', saveHtml);
+    }
+  }
+  if (!document.getElementById('settlementApprovalCard')) {
+    const summaryGrid = page.querySelector('.summary-grid');
+    const html = `
+      <div id="settlementApprovalCard" class="card form-card settlement-approval-card">
+        <div class="card-title-row">
+          <div>
+            <div class="card-title">決算書記載情報</div>
+            <div class="inline-note">PDF出力に使用する日付・氏名と、科目ごとの備考を入力できます。氏名は部員一覧から選択します。</div>
+          </div>
+        </div>
+        <div class="form-grid settlement-form-grid">
+          <label class="field compact-field">
+            <span>決算報告日</span>
+            <input type="date" id="settlementReportDate" />
+          </label>
+          <label class="field compact-field">
+            <span>監査実施日</span>
+            <input type="date" id="settlementAuditDate" />
+          </label>
+          <label class="field compact-field">
+            <span>監督</span>
+            <select id="settlementDirectorName"></select>
+          </label>
+          <label class="field compact-field">
+            <span>会計</span>
+            <select id="settlementAccountantName"></select>
+          </label>
+          <label class="field compact-field">
+            <span>監査</span>
+            <select id="settlementAuditorName"></select>
+          </label>
+        </div>
+      </div>
+    `;
+    if (summaryGrid) {
+      summaryGrid.insertAdjacentHTML('afterend', html);
+    } else {
+      page.insertAdjacentHTML('beforeend', html);
+    }
+  }
+}
+
+const _cacheEnhancedElsForSettlementEnhancement_ = cacheEnhancedEls_;
+cacheEnhancedEls_ = function() {
+  if (typeof _cacheEnhancedElsForSettlementEnhancement_ === 'function') _cacheEnhancedElsForSettlementEnhancement_();
+  Object.assign(els, {
+    saveSettlementButton: document.getElementById('saveSettlementButton'),
+    settlementReportDate: document.getElementById('settlementReportDate'),
+    settlementAuditDate: document.getElementById('settlementAuditDate'),
+    settlementDirectorName: document.getElementById('settlementDirectorName'),
+    settlementAccountantName: document.getElementById('settlementAccountantName'),
+    settlementAuditorName: document.getElementById('settlementAuditorName')
+  });
+};
+
+const _ensureEnhancedLayoutForSettlementEnhancement_ = ensureEnhancedLayout_;
+ensureEnhancedLayout_ = function() {
+  if (typeof _ensureEnhancedLayoutForSettlementEnhancement_ === 'function') _ensureEnhancedLayoutForSettlementEnhancement_();
+  ensureSettlementEnhancedLayout_();
+  cacheEnhancedEls_();
+};
+
+function getSettlementMetaFromForm_() {
+  return {
+    reportDate: els.settlementReportDate ? els.settlementReportDate.value || '' : '',
+    auditDate: els.settlementAuditDate ? els.settlementAuditDate.value || '' : '',
+    directorName: els.settlementDirectorName ? els.settlementDirectorName.value || '' : '',
+    accountantName: els.settlementAccountantName ? els.settlementAccountantName.value || '' : '',
+    auditorName: els.settlementAuditorName ? els.settlementAuditorName.value || '' : ''
+  };
+}
+
+function renderSettlementMetaForm_() {
+  const meta = Object.assign(getDefaultSettlementMeta_(), state.settlementMeta || {});
+  populateSettlementOfficerSelect_(els.settlementDirectorName, meta.directorName);
+  populateSettlementOfficerSelect_(els.settlementAccountantName, meta.accountantName);
+  populateSettlementOfficerSelect_(els.settlementAuditorName, meta.auditorName);
+  if (els.settlementReportDate) els.settlementReportDate.value = meta.reportDate || '';
+  if (els.settlementAuditDate) els.settlementAuditDate.value = meta.auditDate || '';
+}
+
+function populateSettlementOfficerSelect_(select, selectedValue) {
+  if (!select) return;
+  const users = (state.users || []).map(function(user) { return (user && user.name ? String(user.name) : '').trim(); }).filter(Boolean);
+  const uniqueUsers = Array.from(new Set(users));
+  const current = selectedValue || select.value || '';
+  const options = ['<option value="">未選択</option>'];
+  uniqueUsers.forEach(function(name) {
+    const selected = name === current ? ' selected' : '';
+    options.push(`<option value="${escapeAttribute(name)}"${selected}>${escapeHtml(name)}</option>`);
+  });
+  if (current && uniqueUsers.indexOf(current) === -1) {
+    options.push(`<option value="${escapeAttribute(current)}" selected>${escapeHtml(current)}</option>`);
+  }
+  select.innerHTML = options.join('');
+  select.value = current;
+}
+
+function bindSettlementMetaAutosave_() {
+  [
+    els.settlementReportDate,
+    els.settlementAuditDate,
+    els.settlementDirectorName,
+    els.settlementAccountantName,
+    els.settlementAuditorName
+  ].filter(Boolean).forEach(function(el) {
+    if (el.dataset.settlementBound === 'true') return;
+    el.dataset.settlementBound = 'true';
+    el.addEventListener('change', function() {
+      state.settlementMeta = getSettlementMetaFromForm_();
+      writeSettlementDraft_(getSettlementFiscalYear_(), true);
+    });
+  });
+}
+
+function getSettlementSnapshot() {
+  return JSON.stringify({
+    fiscalYear: getSettlementFiscalYear_(),
+    meta: getSettlementMetaFromForm_(),
+    rows: (state.settlementRows || []).map(function(row) {
+      return {
+        type: row.type || '',
+        subjectCode: row.subjectCode || '',
+        note: row.note || ''
+      };
+    })
+  });
+}
+
+async function saveSettlementInput() {
+  const fiscalYear = getSettlementFiscalYear_();
+  state.settlementMeta = getSettlementMetaFromForm_();
+  writeSettlementDraft_(fiscalYear, true);
+  clearUnsavedContext('settlement');
+  setUnsavedBaseline('settlement', getSettlementSnapshot());
+  showToast('決算書入力内容を保存しました', 'success');
+}
+
+const _bindEventsForSettlementEnhancement_ = bindEvents;
+bindEvents = function() {
+  if (typeof _bindEventsForSettlementEnhancement_ === 'function') _bindEventsForSettlementEnhancement_();
+  bindSettlementMetaAutosave_();
+  on(els.saveSettlementButton, 'click', saveSettlementInput);
+};
+
+const _loadUsersForSettlementEnhancement_ = loadUsers;
+loadUsers = async function() {
+  await _loadUsersForSettlementEnhancement_();
+  renderSettlementMetaForm_();
+  bindSettlementMetaAutosave_();
+};
+
+async function loadSettlementPage() {
+  if (!state.currentUser) return showUserSelectScreen();
+  clearSettlementPdfResult();
+  ensureSettlementEnhancedLayout_();
+  cacheEnhancedEls_();
+  renderSettlementMetaForm_();
+  bindSettlementMetaAutosave_();
+  showLoading('決算書を読み込んでいます...');
+  try {
+    const fiscalYear = Number(requireValue((els.settlementFiscalYear && els.settlementFiscalYear.value) || state.currentFiscalYear, '年度を選択してください'));
+    const result = await apiGet('accounting/buildSettlementSummary', { fiscalYear: fiscalYear });
+    const draft = readSettlementDraft_(fiscalYear);
+    state.settlementMeta = Object.assign(getDefaultSettlementMeta_(), draft.meta || {});
+    state.settlementRows = applySettlementDraftToRows_(result.summary || [], draft);
+    renderSettlementMetaForm_();
+    renderSettlementTable();
+    if (els.settlementIncomeTotal) els.settlementIncomeTotal.textContent = formatCurrency(result.incomeTotal || 0);
+    if (els.settlementExpenseTotal) els.settlementExpenseTotal.textContent = formatCurrency(result.expenseTotal || 0);
+    if (els.settlementBalanceTotal) els.settlementBalanceTotal.textContent = formatCurrency(result.balance || 0);
+    setUnsavedBaseline('settlement', getSettlementSnapshot());
+  } catch (error) {
+    state.settlementRows = [];
+    renderSettlementTable();
+    showToast(error.message, 'error');
+  } finally {
+    hideLoading();
+  }
+}
+
+function renderSettlementTable() {
+  if (!els.settlementTableBody) return;
+  const rows = state.settlementRows || [];
+  if (els.settlementCountLabel) els.settlementCountLabel.textContent = `${rows.length}件`;
+  if (!rows.length) {
+    els.settlementTableBody.innerHTML = '<tr><td colspan="7" class="empty-cell">該当する決算データがありません。</td></tr>';
+    return;
+  }
+  const sections = ['収入', '支出'];
+  const html = [];
+  sections.forEach(function(section) {
+    const sectionRows = rows.filter(function(row) { return row.type === section; });
+    if (!sectionRows.length) return;
+    html.push(`<tr class="settlement-section-row"><td colspan="7">${escapeHtml(section)}の部</td></tr>`);
+    sectionRows.forEach(function(row) {
+      const rowKey = [row.type || '', row.subjectCode || ''].join('|');
+      html.push(`
+        <tr>
+          <td>${escapeHtml(row.type || '')}</td>
+          <td>${escapeHtml(row.subjectCode || '')}</td>
+          <td>${escapeHtml(row.subjectName || '')}</td>
+          <td class="text-right">${escapeHtml(formatNumber(row.budgetAmount || 0))}</td>
+          <td class="text-right">${escapeHtml(formatNumber(row.actualAmount || 0))}</td>
+          <td class="text-right">${escapeHtml(formatNumber(row.diffAmount || 0))}</td>
+          <td><input class="budget-note-input settlement-note-input" type="text" data-settlement-key="${escapeAttribute(rowKey)}" value="${escapeAttribute(row.note || '')}" placeholder="備考を入力" /></td>
+        </tr>
+      `);
+    });
+    const totalBudget = sectionRows.reduce(function(sum, row) { return sum + Number(row.budgetAmount || 0); }, 0);
+    const totalActual = sectionRows.reduce(function(sum, row) { return sum + Number(row.actualAmount || 0); }, 0);
+    const totalDiff = sectionRows.reduce(function(sum, row) { return sum + Number(row.diffAmount || 0); }, 0);
+    html.push(`
+      <tr class="settlement-total-row">
+        <td colspan="3">${escapeHtml(section)}合計</td>
+        <td class="text-right">${escapeHtml(formatNumber(totalBudget))}</td>
+        <td class="text-right">${escapeHtml(formatNumber(totalActual))}</td>
+        <td class="text-right">${escapeHtml(formatNumber(totalDiff))}</td>
+        <td></td>
+      </tr>
+    `);
+  });
+  els.settlementTableBody.innerHTML = html.join('');
+  els.settlementTableBody.querySelectorAll('[data-settlement-key]').forEach(function(input) {
+    input.addEventListener('input', function() {
+      const key = input.dataset.settlementKey || '';
+      const target = (state.settlementRows || []).find(function(row) {
+        return [row.type || '', row.subjectCode || ''].join('|') === key;
+      });
+      if (!target) return;
+      target.note = input.value;
+      updateUnsavedContext('settlement', getSettlementSnapshot());
+      writeSettlementDraft_(getSettlementFiscalYear_(), true);
+    });
+  });
+}
+
+async function generateSettlementPdf() {
+  if (!state.currentUser) return showToast('利用者を選択してください', 'error');
+  const fiscalYear = requireValue((els.settlementFiscalYear && els.settlementFiscalYear.value) || state.currentFiscalYear, '年度を選択してください');
+  state.settlementMeta = getSettlementMetaFromForm_();
+  writeSettlementDraft_(Number(fiscalYear), true);
+  clearSettlementPdfResult();
+  if (!window.confirm(`${fiscalYear}年度の決算書PDFを生成しますか？`)) return;
+  showLoading('決算書PDFを生成しています...');
+  try {
+    const result = await apiPost('accounting/exportSettlementSheet', {
+      currentUser: state.currentUser,
+      fiscalYear: Number(fiscalYear),
+      settlementRows: (state.settlementRows || []).map(function(row) {
+        return {
+          type: row.type || '',
+          subjectCode: row.subjectCode || '',
+          note: row.note || ''
+        };
+      }),
+      settlementMeta: state.settlementMeta
+    });
+    clearUnsavedContext('settlement');
+    setUnsavedBaseline('settlement', getSettlementSnapshot());
+    renderSettlementPdfResult(result);
+    showToast('決算書PDFを生成しました', 'success');
+  } catch (error) {
+    showToast(error.message, 'error');
+  } finally {
+    hideLoading();
+  }
+}
+
+
+/* === startup hydration fix v20260910 === */
+function ensureFiscalYearOptionsReady_() {
+  try {
+    cacheEnhancedEls_();
+  } catch (error) {
+    console.warn(error);
+  }
+  const selects = typeof getManagedFiscalYearSelects_ === 'function' ? getManagedFiscalYearSelects_() : [];
+  const hasEmpty = selects.some(function(select) {
+    return select && (!select.options || select.options.length === 0 || !Array.from(select.options).some(function(option) { return option.value === String(state.currentFiscalYear || getCurrentFiscalYear_()); }));
+  });
+  if (hasEmpty || !selects.length) {
+    try {
+      populateFiscalYearOptions();
+    } catch (error) {
+      console.warn(error);
+    }
+  } else {
+    try {
+      applyFiscalYearUi_();
+    } catch (error) {
+      console.warn(error);
+    }
+  }
+}
+
+function ensureUserDisplayReady_() {
+  try {
+    cacheEnhancedEls_();
+  } catch (error) {
+    console.warn(error);
+  }
+  if (state.currentUser && els.currentUserName && !String(els.currentUserName.textContent || '').trim()) {
+    try {
+      updateCurrentUserDisplay();
+    } catch (error) {
+      console.warn(error);
+    }
+  }
+  if (els.currentUserName && state.currentUser) {
+    els.currentUserName.textContent = state.currentUser.name || '未選択';
+  }
+  if (els.userList && state.users && state.users.length) {
+    renderUserList(els.userList, state.users, (els.userSearchInput && els.userSearchInput.value) || '', selectUserAndEnter);
+  }
+  if (els.switchUserList && state.users && state.users.length) {
+    renderUserList(els.switchUserList, state.users, (els.switchUserSearchInput && els.switchUserSearchInput.value) || '', switchCurrentUser);
+  }
+}
+
+function scheduleStartupHydration_() {
+  const delays = [0, 150, 600];
+  delays.forEach(function(delay) {
+    window.setTimeout(function() {
+      ensureFiscalYearOptionsReady_();
+      ensureUserDisplayReady_();
+    }, delay);
+  });
+}
+
+const _initForStartupHydration_ = init;
+init = async function() {
+  await _initForStartupHydration_();
+  scheduleStartupHydration_();
+};
+
+const _loadUsersForStartupHydration_ = loadUsers;
+loadUsers = async function() {
+  const result = await _loadUsersForStartupHydration_();
+  ensureUserDisplayReady_();
+  ensureFiscalYearOptionsReady_();
+  return result;
+};
+
+window.addEventListener('load', function() {
+  scheduleStartupHydration_();
+});
+
+
+/* === subject-settlement-budget enhancement v20260910b === */
+if (typeof window.on !== 'function') {
+  window.on = function(el, eventName, handler) {
+    if (el && typeof el.addEventListener === 'function') el.addEventListener(eventName, handler);
+  };
+}
+
+state.subjectOrderDirty = !!state.subjectOrderDirty;
+state.budgetMeta = state.budgetMeta || {
+  reportDate: '',
+  directorName: '',
+  accountantName: ''
+};
+
+function getSubjectFiscalYear_() {
+  return Number((els.subjectFiscalYear && els.subjectFiscalYear.value) || state.currentFiscalYear || getCurrentFiscalYear_());
+}
+
+function getBudgetFiscalYear_() {
+  return Number((els.budgetFiscalYear && els.budgetFiscalYear.value) || state.currentFiscalYear || getCurrentFiscalYear_());
+}
+
+function getBudgetDefaultMeta_() {
+  return {
+    reportDate: '',
+    directorName: '',
+    accountantName: ''
+  };
+}
+
+function ensureEnhancementStyleBlock_() {
+  if (document.getElementById('accountingEnhancementStyleV20260910b')) return;
+  const style = document.createElement('style');
+  style.id = 'accountingEnhancementStyleV20260910b';
+  style.textContent = `
+    .subject-enhanced-hidden { display: none !important; }
+    .subject-board { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+    .subject-panel { border: 1px solid #dbe5f1; border-radius: 16px; background: #f8fbff; padding: 14px; }
+    .subject-panel.expense { background: #fff8f6; }
+    .subject-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+    .subject-panel-title { font-weight: 700; font-size: 15px; }
+    .subject-panel-note { color: #64748b; font-size: 12px; }
+    .subject-dropzone { display: grid; gap: 8px; min-height: 96px; }
+    .subject-card { display: grid; grid-template-columns: 28px 1fr auto; align-items: center; gap: 10px; border: 1px solid #d7e3f4; border-radius: 12px; padding: 10px 12px; background: #ffffff; cursor: grab; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04); }
+    .subject-card.selected { border-color: #2563eb; box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.15); }
+    .subject-card[draggable="true"]:active { cursor: grabbing; }
+    .subject-card.disabled-subject { opacity: 0.62; }
+    .subject-drag-handle { color: #94a3b8; font-size: 18px; text-align: center; user-select: none; }
+    .subject-card-main { min-width: 0; }
+    .subject-card-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .subject-card-code { font-weight: 700; color: #0f172a; }
+    .subject-card-name { color: #334155; }
+    .subject-card-note { color: #64748b; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .subject-order-badge { min-width: 44px; text-align: center; border-radius: 999px; background: #dbeafe; color: #1d4ed8; font-weight: 700; padding: 4px 8px; font-size: 12px; }
+    .subject-type-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .subject-toolbar-spacer { flex: 1 1 auto; }
+    .budget-meta-card, .settlement-approval-card { margin-top: 16px; }
+  `;
+  document.head.appendChild(style);
+}
+
+function ensureSubjectEnhancedLayout_() {
+  ensureEnhancementStyleBlock_();
+  const page = document.getElementById('page-subjects');
+  if (!page) return;
+  const actions = page.querySelector('.page-actions');
+  if (actions && !document.getElementById('saveSubjectOrderButton')) {
+    const reloadButton = document.getElementById('reloadSubjectsButton');
+    const html = '<button id="saveSubjectOrderButton" class="button secondary" type="button" disabled>並び順を保存</button><button id="resetSubjectOrderButton" class="button secondary" type="button" disabled>元に戻す</button>';
+    if (reloadButton) {
+      reloadButton.insertAdjacentHTML('afterend', html);
+    } else {
+      actions.insertAdjacentHTML('beforeend', html);
+    }
+  }
+  const filterLabel = document.querySelector('label[for="subjectTypeFilter"]');
+  const filterContainer = document.getElementById('subjectTypeFilter') ? document.getElementById('subjectTypeFilter').closest('.field') : null;
+  if (filterContainer) {
+    filterContainer.classList.add('subject-type-toolbar');
+  }
+  const tableCard = page.querySelector('.table-card');
+  const tableWrap = tableCard ? tableCard.querySelector('.table-wrap') : null;
+  if (tableWrap) {
+    tableWrap.classList.add('subject-enhanced-hidden');
+    if (!document.getElementById('subjectGroupedBoard')) {
+      tableWrap.insertAdjacentHTML('afterend', '<div id="subjectGroupedBoard" class="subject-board"></div>');
+    }
+  }
+  const sortLabel = Array.from(document.querySelectorAll('#subjectFormModal label span')).find(function(node) {
+    return String(node.textContent || '').trim() === '表示順';
+  });
+  if (sortLabel) sortLabel.textContent = '表示順（手入力も可）';
+}
+
+function ensureBudgetEnhancedLayout_() {
+  ensureEnhancementStyleBlock_();
+  const page = document.getElementById('page-budget');
+  if (!page) return;
+  const actions = page.querySelector('.page-actions');
+  if (actions && !document.getElementById('saveBudgetMetaButton')) {
+    const exportButton = document.getElementById('exportBudgetPdfButton');
+    const html = '<button id="saveBudgetMetaButton" class="button secondary" type="button">記載情報を保存</button>';
+    if (exportButton) {
+      exportButton.insertAdjacentHTML('beforebegin', html);
+    } else {
+      actions.insertAdjacentHTML('beforeend', html);
+    }
+  }
+  if (!document.getElementById('budgetMetaCard')) {
+    const summaryGrid = page.querySelector('.summary-grid');
+    const html = `
+      <div id="budgetMetaCard" class="card form-card budget-meta-card">
+        <div class="card-title-row">
+          <div>
+            <div class="card-title">予算書記載情報</div>
+            <div class="inline-note">年度ごとに保存され、PDF出力時に反映されます。</div>
+          </div>
+        </div>
+        <div class="form-grid">
+          <label class="field compact-field">
+            <span>予算報告日</span>
+            <input type="date" id="budgetReportDate" />
+          </label>
+          <label class="field compact-field">
+            <span>監督</span>
+            <select id="budgetDirectorName"></select>
+          </label>
+          <label class="field compact-field">
+            <span>会計</span>
+            <select id="budgetAccountantName"></select>
+          </label>
+        </div>
+      </div>
+    `;
+    if (summaryGrid) {
+      summaryGrid.insertAdjacentHTML('afterend', html);
+    } else {
+      page.insertAdjacentHTML('beforeend', html);
+    }
+  }
+}
+
+const _cacheEnhancedEls_v20260910b_ = cacheEnhancedEls_;
+cacheEnhancedEls_ = function() {
+  if (typeof _cacheEnhancedEls_v20260910b_ === 'function') _cacheEnhancedEls_v20260910b_();
+  Object.assign(els, {
+    saveSubjectOrderButton: document.getElementById('saveSubjectOrderButton'),
+    resetSubjectOrderButton: document.getElementById('resetSubjectOrderButton'),
+    subjectGroupedBoard: document.getElementById('subjectGroupedBoard'),
+    saveBudgetMetaButton: document.getElementById('saveBudgetMetaButton'),
+    budgetReportDate: document.getElementById('budgetReportDate'),
+    budgetDirectorName: document.getElementById('budgetDirectorName'),
+    budgetAccountantName: document.getElementById('budgetAccountantName')
+  });
+};
+
+const _ensureEnhancedLayout_v20260910b_ = ensureEnhancedLayout_;
+ensureEnhancedLayout_ = function() {
+  if (typeof _ensureEnhancedLayout_v20260910b_ === 'function') _ensureEnhancedLayout_v20260910b_();
+  ensureSubjectEnhancedLayout_();
+  ensureBudgetEnhancedLayout_();
+  cacheEnhancedEls_();
+};
+
+function normalizeSubjectRowOrders_() {
+  const typeOrder = ['収入', '支出'];
+  const grouped = {};
+  typeOrder.forEach(function(type) { grouped[type] = []; });
+  (state.subjectMasterRows || []).forEach(function(row) {
+    const type = row['収支区分'] || '';
+    if (!grouped[type]) grouped[type] = [];
+    grouped[type].push(row);
+  });
+  Object.keys(grouped).forEach(function(type) {
+    grouped[type].forEach(function(row, index) {
+      row['表示順'] = index + 1;
+    });
+  });
+  const merged = [];
+  typeOrder.forEach(function(type) {
+    (grouped[type] || []).forEach(function(row) { merged.push(row); });
+  });
+  Object.keys(grouped).forEach(function(type) {
+    if (typeOrder.indexOf(type) !== -1) return;
+    (grouped[type] || []).forEach(function(row) { merged.push(row); });
+  });
+  state.subjectMasterRows = merged;
+}
+
+function setSubjectOrderDirty_(dirty) {
+  state.subjectOrderDirty = !!dirty;
+  if (els.saveSubjectOrderButton) els.saveSubjectOrderButton.disabled = !dirty;
+  if (els.resetSubjectOrderButton) els.resetSubjectOrderButton.disabled = !dirty;
+}
+
+function moveSubjectRowWithinType_(type, fromCode, toCode) {
+  const sourceRows = (state.subjectMasterRows || []).filter(function(row) {
+    return (row['収支区分'] || '') === type;
+  });
+  const fromIndex = sourceRows.findIndex(function(row) { return row['科目コード'] === fromCode; });
+  const toIndex = sourceRows.findIndex(function(row) { return row['科目コード'] === toCode; });
+  if (fromIndex < 0 || toIndex < 0 || fromIndex === toIndex) return;
+  const moved = sourceRows.splice(fromIndex, 1)[0];
+  sourceRows.splice(toIndex, 0, moved);
+  const untouched = (state.subjectMasterRows || []).filter(function(row) {
+    return (row['収支区分'] || '') !== type;
+  });
+  state.subjectMasterRows = untouched.concat(sourceRows).sort(function(a, b) {
+    const orderMap = { '収入': 0, '支出': 1 };
+    const aType = Object.prototype.hasOwnProperty.call(orderMap, a['収支区分']) ? orderMap[a['収支区分']] : 9;
+    const bType = Object.prototype.hasOwnProperty.call(orderMap, b['収支区分']) ? orderMap[b['収支区分']] : 9;
+    if (aType !== bType) return aType - bType;
+    return 0;
+  });
+  normalizeSubjectRowOrders_();
+  setSubjectOrderDirty_(true);
+  if (state.selectedSubject) {
+    const selected = state.subjectMasterRows.find(function(row) {
+      return row['科目コード'] === state.selectedSubject['科目コード'];
+    });
+    if (selected) state.selectedSubject = selected;
+  }
+  renderSubjectTable();
+  if (state.selectedSubject) renderSubjectDetail(state.selectedSubject);
+}
+
+function renderSubjectCardsForType_(type, rows, selectedCode) {
+  const panelClass = type === '収入' ? 'income' : 'expense';
+  const cardHtml = rows.length ? rows.map(function(row) {
+    const code = row['科目コード'] || '';
+    const selectedClass = code === selectedCode ? ' selected' : '';
+    const disabledClass = String(row['使用可否']) === 'false' ? ' disabled-subject' : '';
+    return `
+      <div class="subject-card${selectedClass}${disabledClass}" draggable="true" data-subject-type="${escapeAttribute(type)}" data-subject-code="${escapeAttribute(code)}">
+        <div class="subject-drag-handle">☰</div>
+        <div class="subject-card-main">
+          <div class="subject-card-line">
+            <span class="subject-card-code">${escapeHtml(code)}</span>
+            <span class="subject-card-name">${escapeHtml(row['科目名'] || '')}</span>
+            ${String(row['使用可否']) !== 'false' ? '<span class="badge yes">使用中</span>' : '<span class="badge none">停止</span>'}
+          </div>
+          <div class="subject-card-note">${escapeHtml(row['備考'] || '備考なし')}</div>
+        </div>
+        <div class="subject-order-badge">${escapeHtml(String(row['表示順'] || 0))}</div>
+      </div>
+    `;
+  }).join('') : '<div class="empty-detail">該当する科目がありません。</div>';
+  return `
+    <section class="subject-panel ${panelClass}">
+      <div class="subject-panel-head">
+        <div>
+          <div class="subject-panel-title">${escapeHtml(type)}科目</div>
+          <div class="subject-panel-note">ドラッグ＆ドロップで順番を変更できます。</div>
+        </div>
+        <div class="inline-note">${rows.length}件</div>
+      </div>
+      <div class="subject-dropzone" data-subject-dropzone="${escapeAttribute(type)}">${cardHtml}</div>
+    </section>
+  `;
+}
+
+function bindSubjectBoardEvents_() {
+  if (!els.subjectGroupedBoard) return;
+  let dragCode = '';
+  let dragType = '';
+  els.subjectGroupedBoard.querySelectorAll('.subject-card').forEach(function(card) {
+    card.addEventListener('click', function(event) {
+      if (event.target && event.target.closest && event.target.closest('.subject-drag-handle')) return;
+      const code = card.dataset.subjectCode || '';
+      const row = (state.subjectMasterRows || []).find(function(item) { return item['科目コード'] === code; });
+      if (row) renderSubjectDetail(row);
+    });
+    card.addEventListener('dragstart', function() {
+      dragCode = card.dataset.subjectCode || '';
+      dragType = card.dataset.subjectType || '';
+      card.classList.add('dragging');
+    });
+    card.addEventListener('dragend', function() {
+      card.classList.remove('dragging');
+    });
+    card.addEventListener('dragover', function(event) {
+      event.preventDefault();
+    });
+    card.addEventListener('drop', function(event) {
+      event.preventDefault();
+      const targetCode = card.dataset.subjectCode || '';
+      const targetType = card.dataset.subjectType || '';
+      if (!dragCode || !targetCode || dragCode === targetCode || dragType !== targetType) return;
+      moveSubjectRowWithinType_(targetType, dragCode, targetCode);
+    });
+  });
+  els.subjectGroupedBoard.querySelectorAll('[data-subject-dropzone]').forEach(function(zone) {
+    zone.addEventListener('dragover', function(event) {
+      event.preventDefault();
+    });
+  });
+}
+
+const _renderSubjectTable_v20260910b_ = renderSubjectTable;
+renderSubjectTable = function() {
+  ensureSubjectEnhancedLayout_();
+  cacheEnhancedEls_();
+  if (!els.subjectGroupedBoard) {
+    return _renderSubjectTable_v20260910b_();
+  }
+  const rows = state.subjectMasterRows || [];
+  if (els.subjectCountLabel) els.subjectCountLabel.textContent = `${rows.length}件`;
+  const selectedCode = state.selectedSubject ? state.selectedSubject['科目コード'] : '';
+  const filteredType = els.subjectTypeFilter ? els.subjectTypeFilter.value || '' : '';
+  const incomeRows = rows.filter(function(row) { return row['収支区分'] === '収入' && (!filteredType || filteredType === '収入'); });
+  const expenseRows = rows.filter(function(row) { return row['収支区分'] === '支出' && (!filteredType || filteredType === '支出'); });
+  els.subjectGroupedBoard.innerHTML = [
+    renderSubjectCardsForType_('収入', incomeRows, selectedCode),
+    renderSubjectCardsForType_('支出', expenseRows, selectedCode)
+  ].join('');
+  bindSubjectBoardEvents_();
+};
+
+async function saveSubjectOrder() {
+  if (!state.currentUser) return showToast('利用者を選択してください', 'error');
+  const fiscalYear = getSubjectFiscalYear_();
+  const rows = (state.subjectMasterRows || []).map(function(row) {
+    return {
+      subjectCode: row['科目コード'] || '',
+      type: row['収支区分'] || '',
+      sortOrder: Number(row['表示順'] || 0),
+      enabled: String(row['使用可否']) !== 'false',
+      note: row['備考'] || '',
+      subjectName: row['科目名'] || ''
+    };
+  }).filter(function(row) { return row.subjectCode; });
+  showLoading('科目の並び順を保存しています...');
+  try {
+    await apiPost('accounting/reorderSubjects', {
+      currentUser: state.currentUser,
+      fiscalYear: fiscalYear,
+      rows: rows
+    });
+    setSubjectOrderDirty_(false);
+    showToast('科目の並び順を保存しました', 'success');
+    await loadSubjects();
+    await loadSubjectMaster();
+  } catch (error) {
+    showToast(error.message, 'error');
+  } finally {
+    hideLoading();
+  }
+}
+
+async function resetSubjectOrder() {
+  setSubjectOrderDirty_(false);
+  await loadSubjectMaster();
+}
+
+function getBudgetMetaFromForm_() {
+  return {
+    reportDate: els.budgetReportDate ? els.budgetReportDate.value || '' : '',
+    directorName: els.budgetDirectorName ? els.budgetDirectorName.value || '' : '',
+    accountantName: els.budgetAccountantName ? els.budgetAccountantName.value || '' : ''
+  };
+}
+
+function populateBudgetOfficerSelect_(select, selectedValue) {
+  if (!select) return;
+  const users = (state.users || []).map(function(user) { return (user && user.name ? String(user.name) : '').trim(); }).filter(Boolean);
+  const uniqueUsers = Array.from(new Set(users));
+  const current = selectedValue || select.value || '';
+  const options = ['<option value="">未選択</option>'];
+  uniqueUsers.forEach(function(name) {
+    const selected = name === current ? ' selected' : '';
+    options.push(`<option value="${escapeAttribute(name)}"${selected}>${escapeHtml(name)}</option>`);
+  });
+  if (current && uniqueUsers.indexOf(current) === -1) {
+    options.push(`<option value="${escapeAttribute(current)}" selected>${escapeHtml(current)}</option>`);
+  }
+  select.innerHTML = options.join('');
+  select.value = current;
+}
+
+function renderBudgetMetaForm_() {
+  const meta = Object.assign(getBudgetDefaultMeta_(), state.budgetMeta || {});
+  if (els.budgetReportDate) els.budgetReportDate.value = meta.reportDate || '';
+  populateBudgetOfficerSelect_(els.budgetDirectorName, meta.directorName);
+  populateBudgetOfficerSelect_(els.budgetAccountantName, meta.accountantName);
+}
+
+async function loadBudgetMetaFromServer_(fiscalYear) {
+  try {
+    const result = await apiGet('accounting/getBudgetMeta', { fiscalYear: fiscalYear });
+    state.budgetMeta = Object.assign(getBudgetDefaultMeta_(), result.meta || {});
+  } catch (error) {
+    state.budgetMeta = getBudgetDefaultMeta_();
+    showToast(error.message, 'error');
+  }
+  renderBudgetMetaForm_();
+}
+
+async function saveBudgetMetaToServer_(silent) {
+  if (!state.currentUser) return;
+  const fiscalYear = getBudgetFiscalYear_();
+  state.budgetMeta = getBudgetMetaFromForm_();
+  await apiPost('accounting/saveBudgetMeta', {
+    currentUser: state.currentUser,
+    fiscalYear: fiscalYear,
+    meta: state.budgetMeta
+  });
+  if (!silent) showToast('予算書記載情報を保存しました', 'success');
+}
+
+function bindBudgetMetaAutosave_() {
+  [els.budgetReportDate, els.budgetDirectorName, els.budgetAccountantName].filter(Boolean).forEach(function(el) {
+    if (el.dataset.budgetMetaBound === 'true') return;
+    el.dataset.budgetMetaBound = 'true';
+    el.addEventListener('change', function() {
+      state.budgetMeta = getBudgetMetaFromForm_();
+    });
+  });
+}
+
+const _bindEvents_v20260910b_ = bindEvents;
+bindEvents = function() {
+  if (typeof _bindEvents_v20260910b_ === 'function') _bindEvents_v20260910b_();
+  on(els.saveSubjectOrderButton, 'click', saveSubjectOrder);
+  on(els.resetSubjectOrderButton, 'click', resetSubjectOrder);
+  on(els.saveBudgetMetaButton, 'click', function() {
+    saveBudgetMetaToServer_(false).catch(function(error) {
+      showToast(error.message, 'error');
+    });
+  });
+  bindBudgetMetaAutosave_();
+};
+
+const _loadUsers_v20260910b_ = loadUsers;
+loadUsers = async function() {
+  const result = await _loadUsers_v20260910b_();
+  renderBudgetMetaForm_();
+  renderSettlementMetaForm_();
+  bindBudgetMetaAutosave_();
+  bindSettlementMetaAutosave_();
+  return result;
+};
+
+const _loadBudgetPage_v20260910b_ = loadBudgetPage;
+loadBudgetPage = async function(options) {
+  ensureBudgetEnhancedLayout_();
+  cacheEnhancedEls_();
+  renderBudgetMetaForm_();
+  bindBudgetMetaAutosave_();
+  const result = await _loadBudgetPage_v20260910b_(options);
+  ensureBudgetEnhancedLayout_();
+  cacheEnhancedEls_();
+  await loadBudgetMetaFromServer_(getBudgetFiscalYear_());
+  bindBudgetMetaAutosave_();
+  return result;
+};
+
+const _generateBudgetPdf_v20260910b_ = generateBudgetPdf;
+generateBudgetPdf = async function() {
+  if (!state.currentUser) return showToast('利用者を選択してください', 'error');
+  const fiscalYear = requireValue(els.budgetFiscalYear.value, '年度を選択してください');
+  clearBudgetPdfResult();
+  state.budgetMeta = getBudgetMetaFromForm_();
+  if (!window.confirm(`${fiscalYear}年度の予算書PDFを生成しますか？`)) return;
+  showLoading('予算書PDFを生成しています...');
+  try {
+    await apiPost('accounting/saveBudgetMeta', {
+      currentUser: state.currentUser,
+      fiscalYear: Number(fiscalYear),
+      meta: state.budgetMeta
+    });
+    const result = await apiPost('accounting/generateBudgetPdf', {
+      currentUser: state.currentUser,
+      fiscalYear: Number(fiscalYear),
+      budgetMeta: state.budgetMeta
+    });
+    renderBudgetPdfResult(result);
+    showToast('予算書PDFを生成しました', 'success');
+  } catch (error) {
+    showToast(error.message, 'error');
+  } finally {
+    hideLoading();
+  }
+};
+
+async function loadSettlementMetaFromServer_(fiscalYear) {
+  try {
+    const result = await apiGet('accounting/getSettlementMeta', { fiscalYear: fiscalYear });
+    const serverMeta = Object.assign(getDefaultSettlementMeta_(), (result && result.meta) || {});
+    const serverNotes = (result && result.notes && typeof result.notes === 'object') ? result.notes : {};
+    state.settlementMeta = serverMeta;
+    state.settlementRows = (state.settlementRows || []).map(function(row) {
+      const cloned = Object.assign({}, row);
+      const key = [cloned.type || '', cloned.subjectCode || ''].join('|');
+      if (Object.prototype.hasOwnProperty.call(serverNotes, key)) cloned.note = serverNotes[key] || '';
+      return cloned;
+    });
+    renderSettlementMetaForm_();
+    renderSettlementTable();
+    setUnsavedBaseline('settlement', getSettlementSnapshot());
+  } catch (error) {
+    showToast(error.message, 'error');
+  }
+}
+
+const _loadSettlementPage_v20260910b_ = loadSettlementPage;
+loadSettlementPage = async function() {
+  const result = await _loadSettlementPage_v20260910b_();
+  await loadSettlementMetaFromServer_(getSettlementFiscalYear_());
+  return result;
+};
+
+const _saveSettlementInput_v20260910b_ = saveSettlementInput;
+saveSettlementInput = async function() {
+  const fiscalYear = getSettlementFiscalYear_();
+  state.settlementMeta = getSettlementMetaFromForm_();
+  try {
+    showLoading('決算書入力内容を保存しています...');
+    await apiPost('accounting/saveSettlementMeta', {
+      currentUser: state.currentUser,
+      fiscalYear: fiscalYear,
+      meta: state.settlementMeta,
+      notes: getSettlementNotesMap_()
+    });
+    clearUnsavedContext('settlement');
+    setUnsavedBaseline('settlement', getSettlementSnapshot());
+    showToast('決算書入力内容を保存しました', 'success');
+  } catch (error) {
+    showToast(error.message, 'error');
+  } finally {
+    hideLoading();
+  }
+};
+
+const _generateSettlementPdf_v20260910b_ = generateSettlementPdf;
+generateSettlementPdf = async function() {
+  if (!state.currentUser) return showToast('利用者を選択してください', 'error');
+  const fiscalYear = requireValue((els.settlementFiscalYear && els.settlementFiscalYear.value) || state.currentFiscalYear, '年度を選択してください');
+  state.settlementMeta = getSettlementMetaFromForm_();
+  clearSettlementPdfResult();
+  if (!window.confirm(`${fiscalYear}年度の決算書PDFを生成しますか？`)) return;
+  showLoading('決算書PDFを生成しています...');
+  try {
+    await apiPost('accounting/saveSettlementMeta', {
+      currentUser: state.currentUser,
+      fiscalYear: Number(fiscalYear),
+      meta: state.settlementMeta,
+      notes: getSettlementNotesMap_()
+    });
+    const result = await apiPost('accounting/exportSettlementSheet', {
+      currentUser: state.currentUser,
+      fiscalYear: Number(fiscalYear),
+      settlementRows: (state.settlementRows || []).map(function(row) {
+        return {
+          type: row.type || '',
+          subjectCode: row.subjectCode || '',
+          note: row.note || ''
+        };
+      }),
+      settlementMeta: state.settlementMeta
+    });
+    clearUnsavedContext('settlement');
+    setUnsavedBaseline('settlement', getSettlementSnapshot());
+    renderSettlementPdfResult(result);
+    showToast('決算書PDFを生成しました', 'success');
+  } catch (error) {
+    showToast(error.message, 'error');
+  } finally {
+    hideLoading();
+  }
+};
+
+const _init_v20260910b_ = init;
+init = async function() {
+  ensureEnhancedLayout_();
+  cacheEnhancedEls_();
+  await _init_v20260910b_();
+  ensureEnhancedLayout_();
+  cacheEnhancedEls_();
+  bindBudgetMetaAutosave_();
+  setSubjectOrderDirty_(false);
+};
+
+/* Fiscal-year options: stable historical range, preserves explicitly selected years. */
+function getSelectableFiscalYears_() {
+  const selected = Number(state.currentFiscalYear || getCurrentFiscalYear_());
+  const actual = Number(getCurrentFiscalYear_());
+  const first = Math.min(1900, selected);
+  const last = Math.max(actual + 5, selected);
+  const years = [];
+  for (let year = first; year <= last; year += 1) years.push(year);
+  return years;
+}
