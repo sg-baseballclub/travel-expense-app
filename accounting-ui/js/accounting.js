@@ -2147,6 +2147,12 @@ function triggerFileDownload(blobUrl, fileName) {
 function renderBudgetPdfResult(result) {
   if (!els.budgetPdfResult) return;
   clearBudgetPdfResult();
+  if (!result.pdfBase64) {
+    els.budgetPdfResult.classList.remove('hidden');
+    els.budgetPdfResult.innerHTML = `<div class="budget-pdf-result-title">印刷ウィンドウを開きました</div>
+      <div class="budget-pdf-result-note">印刷ダイアログで「保存先: PDF」を選ぶとPDFとして保存できます。</div>`;
+    return;
+  }
   state.budgetPdfBlobUrl = createBlobUrlFromBase64(result.pdfBase64, result.mimeType);
   els.budgetPdfResult.classList.remove('hidden');
   els.budgetPdfResult.innerHTML = `
@@ -3620,6 +3626,12 @@ function clearSettlementPdfResult() {
 function renderSettlementPdfResult(result) {
   if (!els.settlementPdfResult) return;
   clearSettlementPdfResult();
+  if (!result.pdfBase64) {
+    const c = els.settlementPdfResult;
+    if (c) { c.classList.remove('hidden');
+      c.innerHTML = `<div class="budget-pdf-result-title">印刷ウィンドウを開きました</div>
+        <div class="budget-pdf-result-note">印刷ダイアログで「保存先: PDF」を選ぶとPDFとして保存できます。</div>`; }
+    return; }
   state.settlementPdfBlobUrl = createBlobUrlFromBase64(result.pdfBase64, result.mimeType);
   els.settlementPdfResult.classList.remove('hidden');
   els.settlementPdfResult.innerHTML = `
@@ -4376,22 +4388,14 @@ async function generateSettlementPdf() {
   if (!window.confirm(`${fiscalYear}年度の決算書PDFを生成しますか？`)) return;
   showLoading('決算書PDFを生成しています...');
   try {
-    const result = await apiPost('accounting/exportSettlementSheet', {
-      currentUser: state.currentUser,
-      fiscalYear: Number(fiscalYear),
-      settlementRows: (state.settlementRows || []).map(function(row) {
-        return {
-          type: row.type || '',
-          subjectCode: row.subjectCode || '',
-          note: row.note || ''
-        };
-      }),
-      settlementMeta: state.settlementMeta
-    });
+    // ブラウザ側でPDFレイアウトを組み立てて印刷ダイアログを開く（GAS不使用）
+    await PdfPrint.settlement(Number(fiscalYear), {
+      budgetRows: (fy) => apiGet('accounting/listBudgetRows', { fiscalYear: fy })
+    }, state.settlementMeta);
     clearUnsavedContext('settlement');
     setUnsavedBaseline('settlement', getSettlementSnapshot());
-    renderSettlementPdfResult(result);
-    showToast('決算書PDFを生成しました', 'success');
+    renderSettlementPdfResult({ fileName: `settlement_${fiscalYear}.pdf` });
+    showToast('印刷ダイアログを開きました。「保存先: PDF」で保存してください', 'success');
   } catch (error) {
     showToast(error.message, 'error');
   } finally {
@@ -4949,13 +4953,12 @@ generateBudgetPdf = async function() {
       fiscalYear: Number(fiscalYear),
       meta: state.budgetMeta
     });
-    const result = await apiPost('accounting/generateBudgetPdf', {
-      currentUser: state.currentUser,
-      fiscalYear: Number(fiscalYear),
-      budgetMeta: state.budgetMeta
-    });
-    renderBudgetPdfResult(result);
-    showToast('予算書PDFを生成しました', 'success');
+    // ブラウザ側でPDFレイアウトを組み立てて印刷ダイアログを開く（GAS不使用）
+    await PdfPrint.budget(Number(fiscalYear), {
+      budgetRows: (fy) => apiGet('accounting/listBudgetRows', { fiscalYear: fy })
+    }, state.budgetMeta);
+    renderBudgetPdfResult({ fileName: `budget_${fiscalYear}.pdf`, infoOnly: true });
+    showToast('印刷ダイアログを開きました。「保存先: PDF」で保存してください', 'success');
   } catch (error) {
     showToast(error.message, 'error');
   } finally {
@@ -5027,22 +5030,14 @@ generateSettlementPdf = async function() {
       meta: state.settlementMeta,
       notes: getSettlementNotesMap_()
     });
-    const result = await apiPost('accounting/exportSettlementSheet', {
-      currentUser: state.currentUser,
-      fiscalYear: Number(fiscalYear),
-      settlementRows: (state.settlementRows || []).map(function(row) {
-        return {
-          type: row.type || '',
-          subjectCode: row.subjectCode || '',
-          note: row.note || ''
-        };
-      }),
-      settlementMeta: state.settlementMeta
-    });
+    // ブラウザ側でPDFレイアウトを組み立てて印刷ダイアログを開く（GAS不使用）
+    await PdfPrint.settlement(Number(fiscalYear), {
+      budgetRows: (fy) => apiGet('accounting/listBudgetRows', { fiscalYear: fy })
+    }, state.settlementMeta);
     clearUnsavedContext('settlement');
     setUnsavedBaseline('settlement', getSettlementSnapshot());
-    renderSettlementPdfResult(result);
-    showToast('決算書PDFを生成しました', 'success');
+    renderSettlementPdfResult({ fileName: `settlement_${fiscalYear}.pdf` });
+    showToast('印刷ダイアログを開きました。「保存先: PDF」で保存してください', 'success');
   } catch (error) {
     showToast(error.message, 'error');
   } finally {
