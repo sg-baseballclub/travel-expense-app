@@ -72,3 +72,11 @@ travel-expense-app/
 - 整理：`common-js-fixed.js`（ZIPから直接置いた余分物）と
   ルート直下の `accounting-ui-accounting.js` / `travel-accounting.js`
   （実体は js/ と accounting-ui/js/ にあるため削除）を除去
+
+## 変更履歴（2026-12-07 続き）
+
+- GAS廃止: 予算書・決算書・受領証PDFをブラウザ側生成（js/pdf-print.js）に全面切替
+- gas-backend/Code.gs を削除（Apps Script は不要に）
+- accounting-ui/index.html に pdf-print.js 読み込みを追加（PdfPrint is not defined 対策）
+- listBudgetRows を科目一覧基準に変更（予算未登録科目も0円で決算書に掲載）
+- 受領証PDFを元の受領証出力シートと同じレイアウトに再現（A4横・13列・運転者別合計）
