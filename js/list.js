@@ -232,6 +232,16 @@ function renderReceiptResult(result) {
     ? `<div class="receipt-result-note">未取得の管理番号: ${escapeHtml(result.missingControlNos.join(', '))}</div>`
     : '';
 
+  if (!result.pdfBase64) {
+    const container = document.getElementById('receiptResult');
+    if (container) {
+      container.className = 'receipt-result';
+      container.innerHTML = `
+        <div class="receipt-result-title">印刷ウィンドウを開きました</div>
+        <div class="receipt-result-note">印刷ダイアログで「保存先: PDF」を選ぶとPDFとして保存できます。（件数: ${result.records ? result.records.length : 0}件）</div>`;
+    }
+    return;
+  }
   currentReceiptBlobUrl = createBlobUrlFromBase64(result.pdfBase64, result.mimeType);
 
   container.className = 'receipt-result';
@@ -263,20 +273,12 @@ async function handleGenerateReceiptPdfClick() {
 
   try {
     setLoading(true, '受領証PDFを生成中...');
-    const result = await apiPost({
-      action: 'generateReceiptPdf',
-      controlNos: records.map(item => item.controlNo)
-    });
-
-    if (!result.ok) {
-      setMessage(result.error || '受領証PDFの生成に失敗しました。', 'error');
-      return;
-    }
-
-    renderReceiptResult(result);
-    setMessage(`${result.recordCount}件分の受領証PDFを生成しました。`, 'success');
+    // ブラウザ側でPDFレイアウトを組み立てて印刷ダイアログを開く（GAS不使用）
+    await PdfPrint.receipt(records);
+    renderReceiptResult({ fileName: `receipt_${Date.now()}.pdf`, records });
+    setMessage(`${records.length}件分の受領証PDFを生成しました。印刷ダイアログで「保存先: PDF」を選んで保存してください。`, 'success');
   } catch (error) {
-    setMessage('受領証PDF生成時に通信エラーが発生しました。', 'error');
+    setMessage('受領証PDFの生成に失敗しました: ' + (error && error.message ? error.message : error), 'error');
     console.error(error);
   } finally {
     setLoading(false);
