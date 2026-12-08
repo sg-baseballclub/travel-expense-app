@@ -2031,18 +2031,7 @@ function clearEvidenceBox(metaEl, linkEl, previewEl) {
   linkEl.removeAttribute('href');
 }
 
-function renderEvidencePreviewTo(metaEl, linkEl, previewEl, evidence) {
-  if (!evidence || !evidence['DriveUrl']) {
-    clearEvidenceBox(metaEl, linkEl, previewEl);
-    return;
-  }
-  const url = evidence['DriveUrl'];
-  const mime = evidence['MIMEタイプ'] || '';
-  const fileName = evidence['ファイル名'] || '添付ファイル';
-  metaEl.textContent = `${fileName} / ${mime || '形式不明'}`;
-  linkEl.href = url;
-  linkEl.classList.remove('hidden');
-  previewEl.className = 'evidence-preview';
+function renderEvidencePreviewInto(previewEl, url, mime) {
   if (mime === 'application/pdf') {
     previewEl.innerHTML = `<iframe src="${escapeAttribute(url)}"></iframe>`;
   } else if (mime === 'image/jpeg' || mime === 'image/png') {
@@ -2052,6 +2041,53 @@ function renderEvidencePreviewTo(metaEl, linkEl, previewEl, evidence) {
   }
 }
 
+async function renderEvidencePreviewTo(metaEl, linkEl, previewEl, evidence) {
+  if (!evidence || (!evidence['DriveUrl'] && !evidence['証憑ID'] && !evidence.evidenceId)) {
+    clearEvidenceBox(metaEl, linkEl, previewEl);
+    return;
+  }
+  const driveUrl = evidence['DriveUrl'] || evidence.driveUrl || '';
+  const mime = evidence['MIMEタイプ'] || evidence.mimeType || '';
+  const fileName = evidence['ファイル名'] || evidence.fileName || '添付ファイル';
+  metaEl.textContent = `${fileName} / ${mime || '形式不明'}`;
+  linkEl.href = '#';
+  linkEl.onclick = function(ev) { ev.preventDefault(); openEvidence(evidence); };
+  linkEl.classList.remove('hidden');
+  previewEl.className = 'evidence-preview';
+  if (driveUrl && !driveUrl.startsWith('evidence:')) {
+    renderEvidencePreviewInto(previewEl, driveUrl, mime);
+    return;
+  }
+  // Workers保存の証憑: base64を取得してblob URLでプレビュー
+  previewEl.innerHTML = '<div class="empty-preview">証憑を読み込んでいます...</div>';
+  try {
+    const result = await apiPost('accounting/getEvidence', {
+      evidenceId: evidence['証憑ID'] || evidence.evidenceId,
+      fileName: fileName,
+      mimeType: mime || 'application/pdf'
+    });
+    const blobUrl = createBlobUrlFromBase64(result.base64, result.mimeType || mime);
+    renderEvidencePreviewInto(previewEl, blobUrl, result.mimeType || mime);
+  } catch (error) {
+    previewEl.innerHTML = `<div class="empty-preview">証憑の読み込みに失敗しました（${escapeAttribute(error.message || 'エラー')}）</div>`;
+  }
+}
+
+async function openEvidence(evidence) {
+  const driveUrl = evidence['DriveUrl'] || evidence.driveUrl || '';
+  if (driveUrl && !driveUrl.startsWith('evidence:')) { window.open(driveUrl, '_blank'); return; }
+  showLoading('証憑を読み込んでいます...');
+  try {
+    const result = await apiPost('accounting/getEvidence', {
+      evidenceId: evidence['証憑ID'] || evidence.evidenceId,
+      fileName: evidence['ファイル名'] || evidence.fileName || 'evidence',
+      mimeType: evidence['MIMEタイプ'] || evidence.mimeType || 'application/pdf'
+    });
+    const blobUrl = createBlobUrlFromBase64(result.base64, result.mimeType);
+    window.open(blobUrl, '_blank');
+  } catch (error) { showToast(error.message || '証憑の取得に失敗しました', 'error'); } finally { hideLoading(); }
+}
+
 function renderFormEvidenceInfoCore(pendingFile, existing, removing, metaEl, linkEl) {
   if (pendingFile) {
     metaEl.textContent = `${pendingFile.name} / ${pendingFile.type || '形式不明'} / ${formatFileSize(pendingFile.size)}`;
@@ -2059,9 +2095,10 @@ function renderFormEvidenceInfoCore(pendingFile, existing, removing, metaEl, lin
     linkEl.removeAttribute('href');
     return;
   }
-  if (existing && existing['DriveUrl'] && !removing) {
+  if (existing && (existing['DriveUrl'] || existing['証憑ID'] || existing.evidenceId) && !removing) {
     metaEl.textContent = `${existing['ファイル名'] || '添付ファイル'} / ${existing['MIMEタイプ'] || '形式不明'}`;
-    linkEl.href = existing['DriveUrl'];
+    linkEl.href = '#';
+    linkEl.onclick = function(ev) { ev.preventDefault(); openEvidence(existing); };
     linkEl.classList.remove('hidden');
     return;
   }
