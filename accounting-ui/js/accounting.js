@@ -1584,7 +1584,7 @@ function prepareExpenseForm(mode, options) {
   if (mode === 'edit' && source.voucher) {
     const voucher = source.voucher;
     state.expenseForm.voucherNo = voucher['伝票番号'] || '';
-    state.expenseForm.existingEvidence = source.evidence || null;
+    state.expenseForm.existingEvidence = (Array.isArray(source.evidence) ? source.evidence[0] : source.evidence) || null;
     els.expenseFormTitle.textContent = `支出伝票編集：${voucher['伝票番号'] || ''}`;
     els.formVoucherNo.value = voucher['伝票番号'] || '';
     els.formFiscalYear.value = String(voucher['年度'] || getFiscalYearFromDate(new Date()));
@@ -2042,6 +2042,7 @@ function renderEvidencePreviewInto(previewEl, url, mime) {
 }
 
 async function renderEvidencePreviewTo(metaEl, linkEl, previewEl, evidence) {
+  if (Array.isArray(evidence)) evidence = evidence[0] || null;
   if (!evidence || (!evidence['DriveUrl'] && !evidence['証憑ID'] && !evidence.evidenceId)) {
     clearEvidenceBox(metaEl, linkEl, previewEl);
     return;
@@ -2089,6 +2090,7 @@ async function openEvidence(evidence) {
 }
 
 function renderFormEvidenceInfoCore(pendingFile, existing, removing, metaEl, linkEl) {
+  if (Array.isArray(existing)) existing = existing[0] || null;
   if (pendingFile) {
     metaEl.textContent = `${pendingFile.name} / ${pendingFile.type || '形式不明'} / ${formatFileSize(pendingFile.size)}`;
     linkEl.classList.add('hidden');
@@ -3333,7 +3335,7 @@ function prepareExpenseForm(mode, options) {
   if (mode === 'edit' && source.voucher) {
     const voucher = source.voucher;
     state.expenseForm.voucherNo = voucher['伝票番号'] || '';
-    state.expenseForm.existingEvidence = source.evidence || null;
+    state.expenseForm.existingEvidence = (Array.isArray(source.evidence) ? source.evidence[0] : source.evidence) || null;
     els.expenseFormTitle.textContent = `支出伝票編集：${voucher['伝票番号'] || ''}`;
     els.formVoucherNo.value = voucher['伝票番号'] || '';
     els.formFiscalYear.value = String(voucher['年度'] || state.currentFiscalYear || getCurrentFiscalYear_());
