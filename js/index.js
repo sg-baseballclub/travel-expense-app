@@ -68,6 +68,7 @@ function resetNewForm() {
   document.getElementById('travelForm').reset();
   document.getElementById('travelDate').value = getTodayInputValue();
   document.getElementById('fiscalYear').value = calcFiscalYear(document.getElementById('travelDate').value);
+  if (typeof refreshTripOptions === 'function') refreshTripOptions();
   document.getElementById('controlNo').value = '登録後に自動採番';
   document.getElementById('parkingFee').value = 0;
   document.getElementById('tollFee').value = 0;
@@ -141,11 +142,14 @@ function refreshTripOptions(keepValue = false) {
   const select = document.getElementById('tripName');
   const current = keepValue ? select.value : '';
   const fy = document.getElementById('fiscalYear').value;
+  // 申請日の年度に一致する旅行のみを厳格に表示（該当なしなら空欄＋案内）
   const eligible = tripMasterList.filter(t => String(t.fiscalYear ?? '') === String(fy));
-  const fallback = eligible.length ? eligible : tripMasterList;
-  fillSimpleSelect('tripName', fallback, 'tripName', 'tripName');
-  if (current && (fallback.some(t => t.tripName === current) || keepValue)) select.value = current;
-  if (!keepValue && current && !fallback.some(t => t.tripName === current)) {
+  fillSimpleSelect('tripName', eligible, 'tripName', 'tripName');
+  if (!eligible.length) {
+    select.innerHTML = `<option value="">この年度の旅行は未登録です（旅行一覧から追加してください）</option>`;
+  }
+  if (current && (eligible.some(t => t.tripName === current) || keepValue)) select.value = current;
+  if (!keepValue && current && !eligible.some(t => t.tripName === current)) {
     fillTripFields(null);  // 年度変更で選択中の旅行が除外されたら経路をクリア
   }
 }
