@@ -30,6 +30,15 @@ body.manual-body { background:#eef2f7; margin:0; padding:0; }
 .m-toc a { display:block; background:#f0f6ff; border:1px solid #c7d7f5; border-radius:10px; padding:9px 12px; color:#1d4ed8; font-weight:700; text-decoration:none; font-size:14px; }
 .back-top { text-align:right; margin:8px 0 0; }
 .back-top a { color:#1d4ed8; font-size:13px; }
+.role-table { width:100%; border-collapse:collapse; margin:10px 0 4px; }
+.role-table th, .role-table td { border:1px solid #d9e0ea; padding:9px 12px; vertical-align:top; line-height:1.7; text-align:left; }
+.role-table th { background:#f0f6ff; color:#1d4ed8; font-size:14px; white-space:nowrap; }
+.role-table td ul { margin:0; padding-left:20px; }
+.role-table td li { margin:3px 0; }
+.flow-steps { background:#f0f6ff; border:1px solid #c7d7f5; border-radius:10px; padding:12px 16px; margin:10px 0; }
+.flow-steps h3 { margin:2px 0 6px; font-size:15px; color:#1d4ed8; }
+.flow-steps ol { margin:4px 0 8px; padding-left:22px; }
+.flow-steps li { margin:4px 0; line-height:1.7; }
 @media (max-width:640px){ .manual-head h1{font-size:24px;} }
 </style>
 </head>
@@ -41,6 +50,7 @@ body.manual-body { background:#eef2f7; margin:0; padding:0; }
     <p>各メニューの画面キャプチャに赤枠（番号付き）を付けています。番号は下の説明と対応します。</p>
     <p><a class="button secondary" href="index.html">← 会計システムへ戻る</a></p>
     <nav class="m-toc">
+      <a href="#s00">役割分担</a>
       <a href="#s01">① はじめに（利用者選択）</a>
       <a href="#s02">② ホーム</a>
       <a href="#s03">③ 支出伝票一覧・詳細</a>
@@ -54,6 +64,44 @@ body.manual-body { background:#eef2f7; margin:0; padding:0; }
       <a href="#s11">⑪ 注意事項・エラー対処</a>
     </nav>
   </div>
+
+  <section class="m-section" id="s00">
+    <h2>役割分担</h2>
+    <p class="m-lead">会計システムと旅費申請システムの操作は、次の役割分担で行います。</p>
+    <table class="role-table">
+      <tr><th>業務</th><th>担当</th><th>内容</th></tr>
+      <tr>
+        <td>伝票登録フロー（旅費の場合）</td><td>副主将 ＋ 会計</td>
+        <td>
+          <ol>
+            <li>「副主将」が、事前に旅費申請システムにアクセスし、<b>旅行を追加</b>。</li>
+            <li>「副主将」が、旅行後<b>速やかに</b>旅費申請システムにアクセスし、<b>旅費申請を登録</b>。</li>
+            <li>「会計」が会計システムにアクセスし、<b>伝票を登録</b>。（支出伝票登録画面の「旅費申請から転記」を使用）</li>
+          </ol>
+        </td>
+      </tr>
+      <tr>
+        <td>伝票登録フロー（旅費以外の場合）</td><td>会計</td>
+        <td>支出または収入があった場合、「会計」が会計システムにアクセスし、<b>伝票を登録</b>。</td>
+      </tr>
+      <tr>
+        <td>部員一覧管理</td><td>副主将</td>
+        <td>入退部の度に、会計システム上で都度修正。</td>
+      </tr>
+      <tr>
+        <td>科目一覧管理／予算書・決算書</td><td>会計</td>
+        <td>科目一覧の管理は「会計」が会計システム上で行う。総会時に必要となる<b>予算書・決算書の出力</b>も「会計」が会計システムより行う。</td>
+      </tr>
+    </table>
+    <div class="flow-steps">
+      <h3>旅費の伝票登録の流れ（時系列）</h3>
+      <ol>
+        <li>旅行の前に → 副主将が旅費申請システムで「旅行を追加」</li>
+        <li>旅行の後、速やかに → 副主将が旅費申請システムで「旅費申請を登録」</li>
+        <li>その後 → 会計が会計システムの「支出伝票登録 → 旅費申請から転記」で伝票登録</li>
+      </ol>
+    </div>
+  </section>
 
   <section class="m-section" id="s01">
     <h2>① はじめに（利用者選択）</h2>
@@ -78,7 +126,6 @@ body.manual-body { background:#eef2f7; margin:0; padding:0; }
       <li><span class="m-badge">2</span><span><b>対象年度</b>：表示する年度を切り替えます。</span></li>
       <li><span class="m-badge">3</span><span><b>更新</b>：最新の状態に引き直します。</span></li>
       <li><span class="m-badge">4</span><span><b>サマリー</b>：支出合計・収入合計・残高（収入−支出）を自動集計します。</span></li>
-      <li><span class="m-badge">5</span><span><b>ショートカット</b>：支出・収入の一覧表示／新規登録、旅費申請からの転記、利用者の切り替えにワンタップで移動します。</span></li>
     </ol>
     <div class="back-top"><a href="#s01">↑ 目次へ</a></div>
   </section>
