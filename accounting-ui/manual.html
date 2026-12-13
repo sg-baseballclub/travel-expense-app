@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>操作マニュアル | 宍粟市野球部 会計システム</title>
+<link rel="stylesheet" href="css/accounting.css" />
+<style>
+body.manual-body { background:#eef2f7; margin:0; padding:0; }
+.manual-wrap { max-width:1100px; margin:0 auto; padding:28px 18px 60px; }
+.manual-head { background:#fff; border:1px solid #d9e0ea; border-radius:16px; padding:26px 26px 20px; margin-bottom:22px; box-shadow:0 10px 28px rgba(15,23,42,.07); }
+.manual-head h1 { margin:6px 0 8px; font-size:30px; }
+.manual-head p { color:#4b5563; margin:4px 0; }
+.manual-updated { font-size:13px; color:#6b7280; }
+.m-section { background:#fff; border:1px solid #d9e0ea; border-radius:16px; padding:24px 26px; margin-bottom:26px; box-shadow:0 10px 28px rgba(15,23,42,.07); }
+.m-section h2 { margin:0 0 6px; font-size:22px; border-left:6px solid #1d4ed8; padding-left:12px; }
+.m-section .m-lead { color:#4b5563; margin:0 0 14px; }
+.m-section figure { margin:0 0 14px; }
+.m-section img { width:100%; height:auto; border:1px solid #d9e0ea; border-radius:10px; }
+.m-legend { list-style:none; padding:0; margin:0; display:grid; gap:8px; }
+.m-legend li { display:flex; gap:10px; align-items:flex-start; line-height:1.7; }
+.m-badge { flex:0 0 auto; width:24px; height:24px; border-radius:50%; background:#e11d1d; color:#fff; font:bold 14px/24px sans-serif; text-align:center; margin-top:3px; }
+.m-steps { background:#f0f6ff; border:1px solid #c7d7f5; border-radius:10px; padding:12px 16px; margin:10px 0 4px; }
+.m-steps ol { margin:6px 0 2px; padding-left:22px; }
+.m-steps li { margin:4px 0; line-height:1.7; }
+.m-caution { background:#fff7ed; border:1px solid #fed7aa; border-radius:10px; padding:12px 16px; margin:10px 0 0; }
+.m-caution ul { margin:6px 0 2px; padding-left:22px; }
+.m-caution li { margin:4px 0; line-height:1.7; }
+.m-toc { display:grid; grid-template-columns:repeat(auto-fit,minmax(230px,1fr)); gap:8px; margin:14px 0 0; }
+.m-toc a { display:block; background:#f0f6ff; border:1px solid #c7d7f5; border-radius:10px; padding:9px 12px; color:#1d4ed8; font-weight:700; text-decoration:none; font-size:14px; }
+.back-top { text-align:right; margin:8px 0 0; }
+.back-top a { color:#1d4ed8; font-size:13px; }
+@media (max-width:640px){ .manual-head h1{font-size:24px;} }
+</style>
+</head>
+<body class="manual-body">
+<div class="manual-wrap">
+  <div class="manual-head">
+    <p class="manual-updated">宍粟市野球部 / 最終更新：2026年12月13日</p>
+    <h1>会計システム 操作マニュアル</h1>
+    <p>各メニューの画面キャプチャに赤枠（番号付き）を付けています。番号は下の説明と対応します。</p>
+    <p><a class="button secondary" href="index.html">← 会計システムへ戻る</a></p>
+    <nav class="m-toc">
+      <a href="#s01">① はじめに（利用者選択）</a>
+      <a href="#s02">② ホーム</a>
+      <a href="#s03">③ 支出伝票一覧・詳細</a>
+      <a href="#s04">④ 支出伝票の登録</a>
+      <a href="#s05">⑤ 旅費申請からの転記</a>
+      <a href="#s06">⑥ 収入伝票一覧・詳細</a>
+      <a href="#s07">⑦ 収入伝票の登録</a>
+      <a href="#s08">⑧ 部員一覧</a>
+      <a href="#s09">⑨ 科目一覧</a>
+      <a href="#s10">⑩ 予算書</a>
+      <a href="#s11">⑪ 注意事項・エラー対処</a>
+    </nav>
+  </div>
+
+  <section class="m-section" id="s01">
+    <h2>① はじめに（利用者選択）</h2>
+    <p class="m-lead">システムを開くと最初に利用者選択画面が表示されます。自分の氏名を選んでから操作を始めます。</p>
+    <figure><img src="assets/01-user-select.png" alt="利用者選択画面"></figure>
+    <ol class="m-legend">
+      <li><span class="m-badge">1</span><span><b>氏名で絞り込み</b>：部員が多いときは、ここに名前の一部を入れて絞り込めます。</span></li>
+      <li><span class="m-badge">2</span><span><b>利用者一覧</b>：自分の名前をクリックするとシステムが始まります。ここで選んだ名前が、伝票の「登録者・更新者」として記録されます。</span></li>
+      <li><span class="m-badge">3</span><span><b>再読み込み</b>：一覧に名前が出ないときに押します（部員一覧と共通の名簿から読み込みます）。</span></li>
+    </ol>
+    <div class="m-caution"><b>年度の考え方</b>
+      <ul><li>会計・旅費とも「<b>10月開始〜翌年9月終了</b>」を1年度とし、<b>開始年を年度名</b>とします（例：2026年度＝2026年10月1日〜2027年9月30日）。</li></ul>
+    </div>
+  </section>
+
+  <section class="m-section" id="s02">
+    <h2>② ホーム</h2>
+    <p class="m-lead">対象年度の収支サマリーと、よく使う操作への近道がまとまったトップ画面です。</p>
+    <figure><img src="assets/02-home.png" alt="ホーム画面"></figure>
+    <ol class="m-legend">
+      <li><span class="m-badge">1</span><span><b>サイドバーメニュー</b>：各ページへ移動します。</span></li>
+      <li><span class="m-badge">2</span><span><b>対象年度</b>：表示する年度を切り替えます。</span></li>
+      <li><span class="m-badge">3</span><span><b>更新</b>：最新の状態に引き直します。</span></li>
+      <li><span class="m-badge">4</span><span><b>サマリー</b>：支出合計・収入合計・残高（収入−支出）を自動集計します。</span></li>
+      <li><span class="m-badge">5</span><span><b>ショートカット</b>：支出・収入の一覧表示／新規登録、旅費申請からの転記、利用者の切り替えにワンタップで移動します。</span></li>
+    </ol>
+    <div class="back-top"><a href="#s01">↑ 目次へ</a></div>
+  </section>
+
+  <section class="m-section" id="s03">
+    <h2>③ 支出伝票一覧・詳細</h2>
+    <p class="m-lead">登録済みの支出伝票を確認・検索し、行をクリックすると右（下）に詳細が表示されます。</p>
+    <figure><img src="assets/03-expenses.png" alt="支出伝票一覧"></figure>
+    <ol class="m-legend">
+      <li><span class="m-badge">1</span><span><b>対象年度</b>：一覧に出す年度。</span></li>
+      <li><span class="m-badge">2</span><span><b>検索欄</b>：伝票番号／科目／摘要／支払先で部分一致します。</span></li>
+      <li><span class="m-badge">3</span><span><b>検索</b>：条件で絞り込みます。</span></li>
+      <li><span class="m-badge">4</span><span><b>新規登録</b>：支出伝票登録フォームを開きます。</span></li>
+      <li><span class="m-badge">5</span><span><b>旅費申請から転記</b>：旅費申請の内容を取り込んで支出伝票を作ります（⑤参照）。</span></li>
+      <li><span class="m-badge">6</span><span><b>伝票一覧</b>：伝票番号の行をクリックすると詳細が開きます。「証憑」の「あり/なし」は添付ファイルの有無です。</span></li>
+      <li><span class="m-badge">7</span><span><b>詳細パネル</b>：伝票の全項目と証憑プレビュー（PDF・画像をその場で表示）。ここから<b>編集・削除</b>もできます。</span></li>
+    </ol>
+    <div class="back-top"><a href="#s01">↑ 目次へ</a></div>
+  </section>
+
+  <section class="m-section" id="s04">
+    <h2>④ 支出伝票の登録</h2>
+    <p class="m-lead">サイドバー「支出伝票登録」または一覧の「新規登録」から開きます。</p>
+    <figure><img src="assets/04-expense-form.png" alt="支出伝票登録フォーム"></figure>
+    <ol class="m-legend">
+      <li><span class="m-badge">1</span><span><b>年度</b>：支出日から自動で切り替わるので基本はそのまま。</span></li>
+      <li><span class="m-badge">2</span><span><b>科目</b>：必須。予算に紐づく科目を選びます。</span></li>
+      <li><span class="m-badge">3</span><span><b>支出日</b>：必須。</span></li>
+      <li><span class="m-badge">4</span><span><b>摘要</b>：必須。何に使ったか（例：練習試合 記録簿代）。</span></li>
+      <li><span class="m-badge">5</span><span><b>支払先</b>：必須。お金を払った相手。</span></li>
+      <li><span class="m-badge">6</span><span><b>支出金額</b>：必須。数字で入力。</span></li>
+      <li><span class="m-badge">7</span><span><b>関連旅費管理番号</b>：旅費からの転記時は自動で入ります。手入力のときは空のままでOK。</span></li>
+      <li><span class="m-badge">8</span><span><b>備考</b>：任意。転記元の番号など自動で入ることもあります。</span></li>
+      <li><span class="m-badge">9</span><span><b>証憑ファイル</b>：領収書・明細（PDF/JPG/PNG、5MBまで）を添付します。</span></li>
+      <li><span class="m-badge">10</span><span><b>保存</b>：押すと伝票番号（PV…）が自動採番されて登録されます。</span></li>
+    </ol>
+    <div class="m-steps"><b>登録の手順</b>
+      <ol><li>科目・支出日・摘要・支払先・金額を入力</li><li>必要なら証憑ファイルを選択</li><li>「保存」を押す（画面上部・下部どちらでも同じ）</li></ol>
+    </div>
+    <div class="m-caution"><b>編集・証憑の差し替え</b>
+      <ul><li>一覧で伝票を選び「編集」→ 同じフォームが開きます。証憑を新しいファイルに選び直すと<b>差し替え</b>、「削除」チェックで<b>添付解除</b>されます。</li></ul>
+    </div>
+    <div class="back-top"><a href="#s01">↑ 目次へ</a></div>
+  </section>
+
+  <section class="m-section" id="s05">
+    <h2>⑤ 旅費申請からの転記</h2>
+    <p class="m-lead">旅費申請システムで承認された申請を、支出伝票に取り込みます。</p>
+    <figure><img src="assets/05-transfer.png" alt="旅費申請から転記モーダル"></figure>
+    <ol class="m-legend">
+      <li><span class="m-badge">1</span><span><b>対象年度</b>：旅費申請側の年度で絞り込みます。</span></li>
+      <li><span class="m-badge">2</span><span><b>キーワード</b>：旅行名・運転者名・管理番号で検索します。</span></li>
+      <li><span class="m-badge">3</span><span><b>申請一覧</b>：未転記の行の「この内容を使う」を押すと、日付・運転者・支給額などがフォームに自動入力されます。転記済みの行には伝票番号（PV…）が表示されます。</span></li>
+    </ol>
+    <div class="m-steps"><b>転記の手順</b>
+      <ol><li>一覧やホームの「旅費申請から転記」を押す</li><li>年度を合わせて申請を探す</li><li>「この内容を使う」→ フォームの内容を確認（科目が旅費関連になっているか）</li><li>必要なら証憑を添付して「保存」</li></ol>
+    </div>
+    <div class="back-top"><a href="#s01">↑ 目次へ</a></div>
+  </section>
+
+  <section class="m-section" id="s06">
+    <h2>⑥ 収入伝票一覧・詳細</h2>
+    <p class="m-lead">支出と同じ操作体系です。行をクリックで詳細、詳細から編集・削除ができます。</p>
+    <figure><img src="assets/06-incomes.png" alt="収入伝票一覧"></figure>
+    <ol class="m-legend">
+      <li><span class="m-badge">1</span><span><b>対象年度</b></span></li>
+      <li><span class="m-badge">2</span><span><b>検索欄</b>：伝票番号／科目／摘要／入金元。</span></li>
+      <li><span class="m-badge">3</span><span><b>検索</b></span></li>
+      <li><span class="m-badge">4</span><span><b>新規登録</b></span></li>
+      <li><span class="m-badge">5</span><span><b>収入伝票一覧</b>：伝票番号（RV…）の行をクリックで詳細。</span></li>
+      <li><span class="m-badge">6</span><span><b>詳細パネル</b>：収入内容と証憑プレビュー。編集・削除はここから。</span></li>
+    </ol>
+    <div class="back-top"><a href="#s01">↑ 目次へ</a></div>
+  </section>
+
+  <section class="m-section" id="s07">
+    <h2>⑦ 収入伝票の登録</h2>
+    <p class="m-lead">部費・補助金・大会賞金などの収入を登録します。</p>
+    <figure><img src="assets/07-income-form.png" alt="収入伝票登録フォーム"></figure>
+    <ol class="m-legend">
+      <li><span class="m-badge">1</span><span><b>年度</b></span></li>
+      <li><span class="m-badge">2</span><span><b>収入日</b>：入金があった日。</span></li>
+      <li><span class="m-badge">3</span><span><b>科目</b>：収入用の科目を選択。</span></li>
+      <li><span class="m-badge">4</span><span><b>摘要</b>（例：部費 9月分）</span></li>
+      <li><span class="m-badge">5</span><span><b>入金元</b>（例：部員 / 区長会補助金）</span></li>
+      <li><span class="m-badge">6</span><span><b>収入金額</b></span></li>
+      <li><span class="m-badge">7</span><span><b>備考</b></span></li>
+      <li><span class="m-badge">8</span><span><b>証憑ファイル</b>（任意）</span></li>
+      <li><span class="m-badge">9</span><span><b>保存</b>：伝票番号（RV…）が自動採番されます。</span></li>
+    </ol>
+    <div class="back-top"><a href="#s01">↑ 目次へ</a></div>
+  </section>
+
+  <section class="m-section" id="s08">
+    <h2>⑧ 部員一覧</h2>
+    <p class="m-lead">会計システムと旅費申請システムの両方で使う部員名簿を管理します（年度管理の対象外です）。</p>
+    <figure><img src="assets/08-members.png" alt="部員一覧"></figure>
+    <ol class="m-legend">
+      <li><span class="m-badge">1</span><span><b>絞り込み</b>：氏名で検索。</span></li>
+      <li><span class="m-badge">2</span><span><b>検索</b></span></li>
+      <li><span class="m-badge">3</span><span><b>新規登録</b>：新しい部員を追加します。</span></li>
+      <li><span class="m-badge">4</span><span><b>並び順を保存</b>：一覧をドラッグ＆ドロップで並び替えた後に押します（両システムに反映）。</span></li>
+      <li><span class="m-badge">5</span><span><b>部員一覧</b>：行クリックで詳細・編集・削除。</span></li>
+    </ol>
+    <div class="back-top"><a href="#s01">↑ 目次へ</a></div>
+  </section>
+
+  <section class="m-section" id="s09">
+    <h2>⑨ 科目一覧</h2>
+    <p class="m-lead">収入・支出で使う科目（勘定科目）の管理画面です。伝票や予算で使われている科目は削除できません。</p>
+    <figure><img src="assets/09-subjects.png" alt="科目一覧"></figure>
+    <ol class="m-legend">
+      <li><span class="m-badge">1</span><span><b>種別フィルタ</b>：支出用／収入用などで絞り込み。</span></li>
+      <li><span class="m-badge">2</span><span><b>検索欄</b>：科目コード／科目名／備考。</span></li>
+      <li><span class="m-badge">3</span><span><b>検索</b></span></li>
+      <li><span class="m-badge">4</span><span><b>新規登録</b>：科目コード・科目名を登録します。</span></li>
+      <li><span class="m-badge">5</span><span><b>科目一覧</b>：行クリックで編集・削除。</span></li>
+    </ol>
+    <div class="back-top"><a href="#s01">↑ 目次へ</a></div>
+  </section>
+
+  <section class="m-section" id="s10">
+    <h2>⑩ 予算書</h2>
+    <p class="m-lead">科目ごとの予算額を登録し、実績との差異を見ながら予算書PDFを出力できます。</p>
+    <figure><img src="assets/10-budget.png" alt="予算書"></figure>
+    <ol class="m-legend">
+      <li><span class="m-badge">1</span><span><b>年度</b></span></li>
+      <li><span class="m-badge">2</span><span><b>種別フィルタ</b>：支出科目／収入科目の表示切り替え。</span></li>
+      <li><span class="m-badge">3</span><span><b>再読み込み</b></span></li>
+      <li><span class="m-badge">4</span><span><b>PDF出力</b>：予算書をA4縦のPDFで出力します（決算書も同じ画面から出力できます）。</span></li>
+      <li><span class="m-badge">5</span><span><b>保存</b>：入力した予算額を一括保存します。</span></li>
+      <li><span class="m-badge">6</span><span><b>予算一覧</b>：科目ごとの予算額・実績・差異。未登録の科目も0円で並びます。</span></li>
+    </ol>
+    <div class="back-top"><a href="#s01">↑ 目次へ</a></div>
+  </section>
+
+  <section class="m-section" id="s11">
+    <h2>⑪ 注意事項・エラー対処</h2>
+    <div class="m-caution"><b>操作上の注意</b>
+      <ul>
+        <li>入力途中のフォームがあるページを離れると、破棄確認のダイアログが出ます（うっかり消えるのを防ぐ仕組みです）。</li>
+        <li>証憑は <b>PDF / JPG / PNG</b>、<b>5MBまで</b>。新しく添付した証憑はシステム内に保存され、伝票詳細やフォームからその場で開けます。移行前の旧データはGoogle Driveのリンクで開きます。</li>
+        <li>「保存」を押して反応がない・見た目が古いときは <b>Ctrl + F5</b>（強制再読み込み）をお試しください。</li>
+      </ul>
+    </div>
+    <div class="m-caution"><b>エラーが出たら</b>
+      <ul>
+        <li>エラーメッセージは画面上部に表示されます。文言をそのまま記録・連絡すると対応が早まります。</li>
+        <li>「科目を選択してください」→ 科目が未選択です。</li>
+        <li>「すでに … へ転記済みです」→ 同じ旅費申請は2重に転記できません。</li>
+        <li>「通信に失敗しました」が続く → 回線を確認し、Ctrl + F5 のうえ再試行。</li>
+      </ul>
+    </div>
+  </section>
+</div>
+</body>
+</html>
